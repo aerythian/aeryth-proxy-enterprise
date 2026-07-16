@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod cli;
+
 pub mod config;
 pub use config::{is_tls_safe, Config, IngestConfig};
 
