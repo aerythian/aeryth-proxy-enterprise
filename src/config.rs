@@ -6,6 +6,7 @@ pub struct Config {
     pub anthropic_upstream: String,
     pub ingest: Option<IngestConfig>,
     pub mode_poll_secs: u64,
+    pub identity: IdentityConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,59 @@ pub struct IngestConfig {
     pub secret: String,
 }
 
+/// Identity resolution config: which resolvers run, in what order, and how
+/// each is parameterized. See `crate::identity` for the resolvers themselves.
+#[derive(Debug, Clone)]
+pub struct IdentityConfig {
+    /// Precedence, subset of {"header","ip","ldap"}; default `["header","ip"]`.
+    pub order: Vec<String>,
+    /// Header name trusted as the subject id (e.g. injected by an upstream
+    /// network auth layer). Default `"x-user-id"`.
+    pub trusted_header: String,
+    /// CIDR -> subject mappings; parsed into `IpNet` at chain-build time.
+    pub ip_rules: Vec<IpRule>,
+    pub ldap: Option<LdapConfig>,
+}
+
+/// A single CIDR-to-subject mapping for the IP/subnet resolver.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct IpRule {
+    pub cidr: String,
+    pub subject: String,
+}
+
+/// LDAP directory lookup config for the (feature-gated) LDAP resolver.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct LdapConfig {
+    pub url: String,
+    #[serde(default)]
+    pub bind_dn: Option<String>,
+    #[serde(default)]
+    pub bind_password: Option<String>,
+    pub base_dn: String,
+    pub filter: String,
+    pub attribute: String,
+    /// `"header:<name>"` or `"ip"`.
+    pub key_source: String,
+    #[serde(default = "default_ldap_cache_ttl_secs")]
+    pub cache_ttl_secs: u64,
+}
+
+fn default_ldap_cache_ttl_secs() -> u64 {
+    300
+}
+
+impl Default for IdentityConfig {
+    fn default() -> Self {
+        Self {
+            order: vec!["header".to_string(), "ip".to_string()],
+            trusted_header: "x-user-id".to_string(),
+            ip_rules: Vec::new(),
+            ldap: None,
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -23,6 +77,7 @@ impl Default for Config {
             anthropic_upstream: "https://api.anthropic.com".to_string(),
             ingest: None,
             mode_poll_secs: 3,
+            identity: IdentityConfig::default(),
         }
     }
 }
@@ -69,6 +124,20 @@ struct FileConfig {
     ingest_key_id: Option<String>,
     ingest_secret: Option<String>,
     mode_poll_secs: Option<u64>,
+    #[serde(default)]
+    identity: FileIdentity,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FileIdentity {
+    #[serde(default)]
+    order: Option<Vec<String>>,
+    #[serde(default)]
+    trusted_header: Option<String>,
+    #[serde(default)]
+    ip_rules: Vec<IpRule>,
+    #[serde(default)]
+    ldap: Option<LdapConfig>,
 }
 
 impl Config {
@@ -113,6 +182,18 @@ impl Config {
                 f.ingest_key_id,
                 f.ingest_secret,
             );
+            if let Some(o) = f.identity.order {
+                cfg.identity.order = o;
+            }
+            if let Some(h) = f.identity.trusted_header {
+                cfg.identity.trusted_header = h;
+            }
+            if !f.identity.ip_rules.is_empty() {
+                cfg.identity.ip_rules = f.identity.ip_rules;
+            }
+            if f.identity.ldap.is_some() {
+                cfg.identity.ldap = f.identity.ldap;
+            }
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
@@ -131,6 +212,9 @@ impl Config {
         );
         if ienv.is_some() {
             cfg.ingest = ienv;
+        }
+        if let Some(v) = env.get("AERYTH_TRUSTED_HEADER") {
+            v.clone_into(&mut cfg.identity.trusted_header);
         }
 
         // Guardrails: an unsafe upstream is fatal; an unsafe ingest URL is disabled.
@@ -224,6 +308,42 @@ mod tests {
         let result = Config::from_sources(None, &env_map());
         std::env::remove_var("AERYTH_UPSTREAM");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn identity_defaults_and_file_override() {
+        let cfg = Config::default();
+        assert_eq!(
+            cfg.identity.order,
+            vec!["header".to_string(), "ip".to_string()]
+        );
+        assert_eq!(cfg.identity.trusted_header, "x-user-id");
+        assert!(cfg.identity.ldap.is_none());
+
+        let toml = r#"
+port = 8080
+[identity]
+order = ["header", "ip", "ldap"]
+trusted_header = "x-remote-user"
+[[identity.ip_rules]]
+cidr = "10.0.0.0/8"
+subject = "corp-lan"
+[identity.ldap]
+url = "ldaps://dir.example.com"
+base_dn = "dc=example,dc=com"
+filter = "(uid={key})"
+attribute = "mail"
+key_source = "header:x-remote-user"
+cache_ttl_secs = 300
+"#;
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert_eq!(cfg.identity.trusted_header, "x-remote-user");
+        assert_eq!(cfg.identity.ip_rules.len(), 1);
+        assert_eq!(cfg.identity.ip_rules[0].cidr, "10.0.0.0/8");
+        let ldap = cfg.identity.ldap.unwrap();
+        assert_eq!(ldap.attribute, "mail");
+        assert_eq!(ldap.key_source, "header:x-remote-user");
     }
 
     #[test]

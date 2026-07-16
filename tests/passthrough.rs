@@ -1,6 +1,6 @@
 use aeryth_proxy_enterprise::{
     build_router,
-    config::{Config, IngestConfig},
+    config::{Config, IdentityConfig, IngestConfig},
     AppState,
 };
 use axum::body::Body;
@@ -92,6 +92,7 @@ async fn end_to_end_measures_and_forwards_gzip() {
             secret: "s".into(),
         }),
         mode_poll_secs: 3,
+        identity: IdentityConfig::default(),
     };
     let state = AppState::from_config(&cfg).unwrap();
     let app = build_router(state);
