@@ -6,6 +6,7 @@ pub struct Anthropic {
 }
 
 impl Anthropic {
+    #[must_use]
     pub fn new(base: String) -> Self {
         Self { base }
     }

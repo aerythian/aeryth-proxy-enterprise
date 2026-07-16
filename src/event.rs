@@ -45,7 +45,7 @@ mod tests {
     #[test]
     fn serializes_camel_case_and_skips_none() {
         let ev = UsageEvent {
-            ts: 1750327200000,
+            ts: 1_750_327_200_000,
             host: "api.anthropic.com".into(),
             tool_status: ToolStatus::Approved,
             provider: Some("anthropic".into()),

@@ -20,6 +20,11 @@ const HOP_BY_HOP: &[&str] = &[
 /// Header hygiene: drops hop-by-hop + accept-encoding (reqwest negotiates and
 /// decompresses so the usage parser sees plaintext). Client is configured with
 /// no redirects + timeouts in `AppState::from_config`.
+///
+/// # Errors
+///
+/// Returns [`ProxyError::Upstream`] if the upstream request fails to send
+/// (connect/timeout/transport error).
 pub async fn send(
     client: &reqwest::Client,
     method: Method,
@@ -28,7 +33,7 @@ pub async fn send(
     body: Vec<u8>,
 ) -> Result<ForwardedResponse, ProxyError> {
     let mut req = client.request(method, url).body(body);
-    for (name, value) in headers.iter() {
+    for (name, value) in &headers {
         if HOP_BY_HOP.contains(&name.as_str()) {
             continue;
         }
@@ -41,7 +46,7 @@ pub async fn send(
     let status = resp.status();
     // Copy upstream headers, stripping ones axum recomputes / that lie post-decompress.
     let mut out = HeaderMap::new();
-    for (name, value) in resp.headers().iter() {
+    for (name, value) in resp.headers() {
         let n = name.as_str();
         if HOP_BY_HOP.contains(&n) || n == "content-encoding" || n == "connection" {
             continue;

@@ -54,16 +54,16 @@ impl AppState {
     /// # Errors
     ///
     /// Returns an error if the upstream `reqwest::Client` fails to build.
-    pub fn from_config(cfg: Config) -> anyhow::Result<std::sync::Arc<Self>> {
+    pub fn from_config(cfg: &Config) -> anyhow::Result<std::sync::Arc<Self>> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .read_timeout(std::time::Duration::from_secs(45))
             .build()?;
-        let catalog = Catalog::from_config(&cfg);
+        let catalog = Catalog::from_config(cfg);
         let ingest = cfg.ingest.as_ref().map(|i| Ingest::spawn(i, http.clone()));
-        let mode = ModeController::spawn(&cfg, http.clone());
-        let registry = Registry::from_config(&cfg);
+        let mode = ModeController::spawn(cfg, http.clone());
+        let registry = Registry::from_config(cfg);
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,

@@ -1,6 +1,6 @@
 use tracing_subscriber::{fmt, EnvFilter};
 
-/// Initialize logging. Uses RUST_LOG (default "info"). Safe to call more than
+/// Initialize logging. Uses `RUST_LOG` (default "info"). Safe to call more than
 /// once (subsequent calls are ignored). NEVER logs bodies or secret headers.
 pub fn init() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));

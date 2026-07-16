@@ -65,7 +65,10 @@ async fn try_handle(state: Arc<AppState>, req: Request) -> Result<Response, Prox
     // Forward; latency = request -> first response received.
     let started = Instant::now();
     let fwd = forward::send(&state.http, method, &url, in_headers, body_bytes.to_vec()).await?;
-    let latency_ms = started.elapsed().as_millis() as u64;
+    // Millis-since-request-start; u64::MAX is unreachable in practice (would
+    // require ~584 million years of latency) so saturating here is just a
+    // defensive fallback, not a real code path.
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let status = fwd.status;
     let out_headers = fwd.headers;
 
@@ -134,6 +137,5 @@ fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

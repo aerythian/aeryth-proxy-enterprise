@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use aeryth_proxy_enterprise::{
     cli::{Args, Command},
     config::Config,

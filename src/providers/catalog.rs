@@ -6,6 +6,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    #[must_use]
     pub fn from_config(cfg: &Config) -> Self {
         let providers: Vec<Box<dyn Provider>> =
             vec![Box::new(Anthropic::new(cfg.anthropic_upstream.clone()))];
@@ -13,11 +14,12 @@ impl Catalog {
     }
 
     /// Never blind-forwards: unknown host/path returns None (handler -> 404).
+    #[must_use]
     pub fn route(&self, host: &str, path: &str) -> Option<&dyn Provider> {
         self.providers
             .iter()
             .find(|p| p.matches(host, path))
-            .map(|b| b.as_ref())
+            .map(Box::as_ref)
     }
 }
 

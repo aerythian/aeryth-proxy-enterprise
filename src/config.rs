@@ -28,26 +28,32 @@ impl Default for Config {
 }
 
 /// Only https, or http to localhost, may carry a secret.
+///
+/// Parses the URL properly (rather than splitting on punctuation) so that
+/// userinfo tricks (`http://localhost:3000@evil.com`) and empty-host forms
+/// (`https:///path`) can't smuggle a secret to an untrusted host.
 #[must_use]
 pub fn is_tls_safe(url: &str) -> bool {
-    if let Some(rest) = url.strip_prefix("https://") {
-        return !rest.is_empty();
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    // Reject any embedded credentials — they'd mean the "host" a naive
+    // parser reads isn't the host the request is actually sent to.
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
     }
-    if let Some(rest) = url.strip_prefix("http://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        // Bracketed IPv6 form, e.g. "[::1]" or "[::1]:3000".
-        if let Some(inner) = authority.strip_prefix('[') {
-            let host = inner.split(']').next().unwrap_or("");
-            return host == "::1";
-        }
-        // Bare IPv6 loopback, e.g. "::1" or "::1:3000" (no brackets).
-        if authority == "::1" || authority.starts_with("::1:") {
-            return true;
-        }
-        let host = authority.split(':').next().unwrap_or("");
-        return matches!(host, "localhost" | "127.0.0.1");
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    if host.is_empty() {
+        return false;
     }
-    false
+    match parsed.scheme() {
+        "https" => true,
+        // `Url::host_str` keeps the brackets on IPv6 literals (e.g. "[::1]").
+        "http" => matches!(host, "localhost" | "127.0.0.1" | "[::1]"),
+        _ => false,
+    }
 }
 
 fn env_map() -> HashMap<String, String> {
@@ -161,31 +167,80 @@ fn build_ingest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // `from_sources` reads process-global env vars; the default test harness
+    // runs tests on multiple threads, so any test that sets/removes an env
+    // var must serialize against the others to avoid cross-test races.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn tls_safe_accepts_https_and_localhost_http() {
         assert!(is_tls_safe("https://ingest.aeryth.com/v1"));
         assert!(is_tls_safe("http://localhost:3000"));
         assert!(is_tls_safe("http://127.0.0.1:3000"));
+        assert!(is_tls_safe("http://[::1]:3000"));
         assert!(!is_tls_safe("http://example.com"));
         assert!(!is_tls_safe("ftp://example.com"));
     }
 
     #[test]
-    fn tls_safe_accepts_ipv6_loopback_forms() {
-        assert!(is_tls_safe("http://::1"));
-        assert!(is_tls_safe("http://::1:3000"));
-        assert!(is_tls_safe("http://[::1]"));
-        assert!(is_tls_safe("http://[::1]:3000"));
-        assert!(!is_tls_safe("http://[::2]"));
-        assert!(!is_tls_safe("http://::2"));
+    fn tls_safe_rejects_empty_host() {
+        // Verified against reqwest::Url: "https"/"http" are WHATWG "special"
+        // schemes, so an empty authority is a parse *error* ("empty host"),
+        // not a URL with an empty host_str. `https:///path` is NOT such a
+        // case — the url crate normalizes it to `https://path/` (host
+        // "path", non-empty), so it's legitimately accepted, not a bypass.
+        assert!(!is_tls_safe("https://"));
+        assert!(!is_tls_safe("https:///"));
+        assert!(!is_tls_safe("http://"));
+    }
+
+    #[test]
+    fn tls_safe_rejects_userinfo_bypass() {
+        // "localhost:3000" reads as username:password, host is "evil.com".
+        assert!(!is_tls_safe("http://localhost:3000@evil.com"));
+        assert!(!is_tls_safe("https://user:pass@ok.com"));
+    }
+
+    #[test]
+    fn tls_safe_rejects_parse_failure() {
+        assert!(!is_tls_safe("not a url"));
     }
 
     #[test]
     fn env_overrides_defaults() {
+        let _guard = ENV_LOCK.lock().unwrap();
         std::env::set_var("PROXY_PORT", "9099");
         let cfg = Config::from_sources(None, &env_map()).unwrap();
-        assert_eq!(cfg.port, 9099);
         std::env::remove_var("PROXY_PORT");
+        assert_eq!(cfg.port, 9099);
+    }
+
+    #[test]
+    fn from_sources_rejects_insecure_upstream() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("AERYTH_UPSTREAM", "http://evil.com");
+        let result = Config::from_sources(None, &env_map());
+        std::env::remove_var("AERYTH_UPSTREAM");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn from_sources_disables_insecure_remote_ingest_without_erroring() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("AERYTH_UPSTREAM", "https://api.anthropic.com");
+        std::env::set_var("AERYTH_INGEST_URL", "http://evil-ingest.com");
+        std::env::set_var("AERYTH_INGEST_ACCOUNT", "acct");
+        std::env::set_var("AERYTH_INGEST_KEY_ID", "key");
+        std::env::set_var("AERYTH_INGEST_SECRET", "secret");
+        let result = Config::from_sources(None, &env_map());
+        std::env::remove_var("AERYTH_UPSTREAM");
+        std::env::remove_var("AERYTH_INGEST_URL");
+        std::env::remove_var("AERYTH_INGEST_ACCOUNT");
+        std::env::remove_var("AERYTH_INGEST_KEY_ID");
+        std::env::remove_var("AERYTH_INGEST_SECRET");
+        let cfg = result.unwrap();
+        assert!(cfg.ingest.is_none());
     }
 }

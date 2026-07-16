@@ -44,19 +44,31 @@ impl ModeController {
             let st = state.clone();
             tokio::spawn(async move {
                 loop {
-                    if let Ok(resp) = client
+                    match client
                         .get(&url)
                         .timeout(Duration::from_secs(5))
                         .send()
                         .await
                     {
-                        if let Ok(v) = resp.json::<serde_json::Value>().await {
-                            let m = match v.get("mode").and_then(serde_json::Value::as_str) {
-                                Some("full") => Mode::Full,
-                                _ => Mode::Rgpd,
-                            };
-                            st.store(m.as_u8(), Ordering::Relaxed);
+                        Ok(resp) if resp.status().is_success() => {
+                            match resp.json::<serde_json::Value>().await {
+                                Ok(v) => {
+                                    let m = match v.get("mode").and_then(serde_json::Value::as_str)
+                                    {
+                                        Some("full") => Mode::Full,
+                                        _ => Mode::Rgpd,
+                                    };
+                                    st.store(m.as_u8(), Ordering::Relaxed);
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "mode poll: unparseable response");
+                                }
+                            }
                         }
+                        Ok(resp) => {
+                            tracing::warn!(status = %resp.status(), "mode poll: non-success status");
+                        }
+                        Err(e) => tracing::warn!(error = %e, "mode poll failed"),
                     }
                     tokio::time::sleep(interval).await;
                 }

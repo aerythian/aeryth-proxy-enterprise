@@ -25,11 +25,21 @@ async fn end_to_end_measures_and_forwards_gzip() {
     // fake upstream (anthropic) — returns gzipped SSE with usage
     let sse = b"event: message_start\ndata: {\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":10}}}\n\nevent: message_delta\ndata: {\"usage\":{\"output_tokens\":20}}\n\n";
     let body = gzip(sse);
+    // Captures the Authorization header the upstream actually received, so
+    // we can prove the client's credential was forwarded byte-for-byte.
+    let captured_auth: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let captured_auth_upstream = captured_auth.clone();
     let up = Router::new().route(
         "/v1/messages",
-        post(move || {
+        post(move |headers: axum::http::HeaderMap| {
             let b = body.clone();
+            let captured = captured_auth_upstream.clone();
             async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(String::from);
+                *captured.lock().unwrap() = auth;
                 (
                     [
                         (header::CONTENT_ENCODING, "gzip"),
@@ -83,7 +93,7 @@ async fn end_to_end_measures_and_forwards_gzip() {
         }),
         mode_poll_secs: 3,
     };
-    let state = AppState::from_config(cfg).unwrap();
+    let state = AppState::from_config(&cfg).unwrap();
     let app = build_router(state);
 
     let req = Request::builder()
@@ -91,10 +101,17 @@ async fn end_to_end_measures_and_forwards_gzip() {
         .uri("/v1/messages")
         .header(header::HOST, "api.anthropic.com")
         .header("x-user-id", "subj-9")
+        .header(header::AUTHORIZATION, "Bearer client-key-123")
         .body(Body::from("{\"model\":\"claude-sonnet-4-6\"}"))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), 200);
+
+    // the upstream received the client's Authorization header verbatim
+    assert_eq!(
+        captured_auth.lock().unwrap().as_deref(),
+        Some("Bearer client-key-123")
+    );
 
     // client receives decompressed SSE
     let mut got = Vec::new();

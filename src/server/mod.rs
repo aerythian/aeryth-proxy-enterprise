@@ -23,7 +23,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 pub async fn run(cfg: crate::Config) -> anyhow::Result<()> {
     crate::telemetry::init();
     let port = cfg.port;
-    let state = AppState::from_config(cfg)?;
+    let state = AppState::from_config(&cfg)?;
     let app = build_router(state);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "aeryth listening");
