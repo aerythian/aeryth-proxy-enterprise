@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod config;
+pub use config::{is_tls_safe, Config, IngestConfig};
+
 pub const NAME: &str = "aeryth-proxy-enterprise";
 
 #[cfg(test)]
