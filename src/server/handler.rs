@@ -12,14 +12,22 @@ const BODY_CAP: usize = 8 * 1024 * 1024;
 /// forward upstream -> stream the response back to the client while
 /// measuring usage on the side. Never blocks the hot path on measurement or
 /// ingestion; any orchestration error maps to a fail-open HTTP response.
-pub async fn handle(state: Arc<AppState>, req: Request) -> Response {
-    match try_handle(state, req).await {
+pub async fn handle(
+    state: Arc<AppState>,
+    peer: Option<std::net::IpAddr>,
+    req: Request,
+) -> Response {
+    match try_handle(state, peer, req).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
 }
 
-async fn try_handle(state: Arc<AppState>, req: Request) -> Result<Response, ProxyError> {
+async fn try_handle(
+    state: Arc<AppState>,
+    peer: Option<std::net::IpAddr>,
+    req: Request,
+) -> Result<Response, ProxyError> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     // Clone headers before consuming the body so the originals (incl. the
@@ -41,10 +49,10 @@ async fn try_handle(state: Arc<AppState>, req: Request) -> Result<Response, Prox
                 .and_then(|v| v.to_str().ok())
                 .map(String::from)
         });
-    let subject_id = in_headers
-        .get("x-user-id")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from);
+    let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
+        source_ip: peer,
+        headers: in_headers.clone(),
+    });
 
     // Route first; never blind-forward.
     let provider = state

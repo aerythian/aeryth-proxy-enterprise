@@ -46,6 +46,7 @@ pub struct AppState {
     pub ingest: Option<Ingest>,
     pub mode: ModeController,
     pub registry: Registry,
+    pub identity: crate::identity::chain::IdentityChain,
 }
 
 impl AppState {
@@ -67,12 +68,14 @@ impl AppState {
         let ingest = cfg.ingest.as_ref().map(|i| Ingest::spawn(i, http.clone()));
         let mode = ModeController::spawn(cfg, http.clone());
         let registry = Registry::from_config(cfg);
+        let identity = crate::identity::chain::IdentityChain::from_config(cfg);
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,
             ingest,
             mode,
             registry,
+            identity,
         }))
     }
 }
