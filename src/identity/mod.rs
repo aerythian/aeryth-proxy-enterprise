@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod header;
 
 /// What a resolver may look at to attribute a request.
 pub struct IdentityInput {
