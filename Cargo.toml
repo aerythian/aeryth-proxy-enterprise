@@ -25,6 +25,12 @@ thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 toml = "0.8"
 dirs = "5"
+ipnet = "2"
+ldap3 = { version = "0.11", optional = true, default-features = false, features = ["tls-rustls"] }
+
+[features]
+default = []
+id-ldap = ["dep:ldap3"]
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
