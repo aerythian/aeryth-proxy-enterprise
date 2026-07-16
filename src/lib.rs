@@ -5,6 +5,8 @@ pub use config::{is_tls_safe, Config, IngestConfig};
 
 pub mod error;
 
+pub mod forward;
+
 pub mod event;
 pub use event::{ToolStatus, UsageEvent};
 
