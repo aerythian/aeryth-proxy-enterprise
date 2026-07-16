@@ -1,3 +1,5 @@
+pub mod cache;
+
 /// What a resolver may look at to attribute a request.
 pub struct IdentityInput {
     pub source_ip: Option<std::net::IpAddr>,
