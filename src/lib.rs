@@ -22,6 +22,9 @@ pub use usage::{Usage, UsageParser};
 pub mod providers;
 pub use providers::{catalog::Catalog, Provider};
 
+pub mod modules;
+pub use modules::{Module, Registry, RequestCtx};
+
 pub const NAME: &str = "aeryth-proxy-enterprise";
 
 #[cfg(test)]
