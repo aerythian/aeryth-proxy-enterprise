@@ -49,16 +49,18 @@ async fn try_handle(
                 .and_then(|v| v.to_str().ok())
                 .map(String::from)
         });
-    let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
-        source_ip: peer,
-        headers: in_headers.clone(),
-    });
-
-    // Route first; never blind-forward.
+    // Route first; never blind-forward. Identity resolution (which may
+    // trigger an LDAP background fill on a cache miss) only runs below, for
+    // requests that will actually be forwarded — unroutable 404s must not
+    // be an amplification surface for directory lookups.
     let provider = state
         .catalog
         .route(&host, &path)
         .ok_or(ProxyError::Unroutable)?;
+    let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
+        source_ip: peer,
+        headers: in_headers.clone(),
+    });
     let upstream_host = url_host(provider.upstream_base());
     let url = provider.upstream_url(&path);
     let tool_status = provider.tool_status();

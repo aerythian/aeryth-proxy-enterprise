@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A tiny TTL cache mapping a lookup key to a resolved subject id.
@@ -18,14 +18,9 @@ impl SubjectCache {
     }
 
     /// Returns the cached subject for `key`, or `None` if absent or expired.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned (a prior panic while holding
-    /// the lock).
     #[must_use]
     pub fn get(&self, key: &str) -> Option<String> {
-        let mut map = self.map.lock().expect("cache lock");
+        let mut map = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         match map.get(key) {
             Some((v, at)) if at.elapsed() < self.ttl => Some(v.clone()),
             Some(_) => {
@@ -37,15 +32,10 @@ impl SubjectCache {
     }
 
     /// Inserts or refreshes the cached subject for `key`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal mutex is poisoned (a prior panic while holding
-    /// the lock).
     pub fn put(&self, key: String, subject: String) {
         self.map
             .lock()
-            .expect("cache lock")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(key, (subject, Instant::now()));
     }
 }

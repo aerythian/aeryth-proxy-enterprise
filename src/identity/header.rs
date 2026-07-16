@@ -12,8 +12,14 @@ pub struct HeaderTrustResolver {
 impl HeaderTrustResolver {
     #[must_use]
     pub fn new(header_name: &str) -> Self {
-        let header = HeaderName::from_bytes(header_name.as_bytes())
-            .unwrap_or_else(|_| HeaderName::from_static("x-user-id"));
+        let header = HeaderName::from_bytes(header_name.as_bytes()).unwrap_or_else(|e| {
+            tracing::warn!(
+                header = %header_name,
+                error = %e,
+                "invalid identity trusted_header name; falling back to x-user-id"
+            );
+            HeaderName::from_static("x-user-id")
+        });
         Self { header }
     }
 }

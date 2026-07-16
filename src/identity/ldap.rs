@@ -2,7 +2,7 @@ use super::cache::SubjectCache;
 use super::{IdentityInput, IdentityResolver};
 use axum::http::HeaderName;
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub type LookupFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
 
@@ -15,6 +15,24 @@ pub trait DirectoryClient: Send + Sync {
 pub enum KeySource {
     Header(HeaderName),
     SourceIp,
+}
+
+/// Ensures `key` is removed from `pending` when the background fill task
+/// ends, whatever the reason (normal completion, panic, or cancellation), so
+/// a subject can never be stuck unretryable. Uses a poison-tolerant lock:
+/// even if some other lock holder panicked, we still clear our own key.
+struct PendingGuard {
+    pending: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
 }
 
 /// Resolves a subject via a directory, hot-path-safe: a cache HIT returns the
@@ -66,17 +84,22 @@ impl IdentityResolver for LdapResolver {
             return Some(subj);
         }
         // Miss: schedule a background fill if one isn't already in flight.
-        let mut pending = self.pending.lock().expect("pending lock");
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if pending.insert(key.clone()) {
             let client = self.client.clone();
             let cache = self.cache.clone();
             let pending2 = self.pending.clone();
             let k = key.clone();
             tokio::spawn(async move {
+                // Constructed before the await so the key is cleared from
+                // `pending` on normal completion, panic, OR cancellation.
+                let _guard = PendingGuard {
+                    pending: pending2,
+                    key: k.clone(),
+                };
                 if let Some(subject) = client.lookup(k.clone()).await {
-                    cache.put(k.clone(), subject);
+                    cache.put(k, subject);
                 }
-                pending2.lock().expect("pending lock").remove(&k);
             });
         }
         None // this request is unattributed by ldap; fail-open
@@ -186,5 +209,54 @@ mod tests {
         }
         // Second call: cache hit.
         assert_eq!(r.resolve(&input).as_deref(), Some("alice@corp"));
+    }
+
+    #[tokio::test]
+    async fn pending_is_cleared_after_fill_so_retries_are_scheduled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingDir(Arc<AtomicUsize>);
+        impl DirectoryClient for CountingDir {
+            fn lookup(&self, _key: String) -> LookupFuture {
+                let counter = self.0.clone();
+                Box::pin(async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    None
+                })
+            }
+        }
+
+        let counter = Arc::new(AtomicUsize::new(0));
+        let cache = Arc::new(SubjectCache::new(Duration::from_mins(1)));
+        let r = LdapResolver::new(
+            Arc::new(CountingDir(counter.clone())),
+            cache,
+            KeySource::Header(HeaderName::from_static("x-remote-user")),
+        );
+        let input = input_with("x-remote-user", "bob");
+
+        // First call: cache miss -> schedules the first lookup.
+        assert_eq!(r.resolve(&input), None);
+        for _ in 0..50 {
+            if counter.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        // The lookup returned None, so the cache is still empty and the key
+        // would be stuck in `pending` forever under the old code (removed
+        // only on the spawned task's last line). Retry `resolve` until the
+        // `PendingGuard` drop clears the key and a second lookup is
+        // scheduled, proving the subject is retryable.
+        for _ in 0..50 {
+            r.resolve(&input);
+            if counter.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
     }
 }

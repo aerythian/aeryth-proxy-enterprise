@@ -71,6 +71,12 @@ fn parse_key_source(s: &str) -> KeySource {
             return KeySource::Header(name);
         }
     }
+    if s != "ip" {
+        tracing::warn!(
+            key_source = %s,
+            "malformed identity.ldap key_source (expected 'ip' or 'header:<name>'); defaulting to source IP"
+        );
+    }
     KeySource::SourceIp
 }
 
