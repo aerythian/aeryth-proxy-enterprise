@@ -10,6 +10,9 @@ pub use event::{ToolStatus, UsageEvent};
 
 pub mod telemetry;
 
+pub mod usage;
+pub use usage::{Usage, UsageParser};
+
 pub const NAME: &str = "aeryth-proxy-enterprise";
 
 #[cfg(test)]
