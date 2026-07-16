@@ -74,6 +74,69 @@ Ingestion is only enabled once all four `AERYTH_INGEST_*` values are set
 *and* the resulting URL is TLS-safe; otherwise the proxy runs measurement
 locally (logged only) and skips ingestion.
 
+## Identity
+
+Each measured request is attributed to a directory *subject* through an
+ordered `IdentityResolver` chain: the handler builds an `IdentityInput`
+(source IP + request headers) and calls `AppState.identity.resolve(&input)`,
+which tries resolvers in configured precedence order and returns the first
+subject id found. All resolvers on this chain are hot-path-safe — they read
+in-memory state only; nothing on the chain ever waits on a directory
+round-trip. An unresolved subject means the ingested event's `subjectId` is
+`null` — the request is still relayed and measured, never dropped or
+delayed (fail-open).
+
+Configure precedence with `identity.order`, a subset of `["header", "ip",
+"ldap"]` (default `["header", "ip"]`):
+
+```toml
+[identity]
+order = ["header", "ip", "ldap"]
+trusted_header = "x-user-id"       # default; see caveat below
+
+[[identity.ip_rules]]
+cidr = "10.0.0.0/8"
+subject = "corp-lan"
+```
+
+- **`header`** — trusts a header (default `x-user-id`, override with
+  `trusted_header` or the `AERYTH_TRUSTED_HEADER` env var) injected by an
+  upstream network-auth layer. This is only sound when clients cannot set
+  the header themselves — the deployment must strip it from raw client
+  traffic before it reaches this proxy (stripping it here is a later
+  hardening item, not yet implemented).
+- **`ip`** — maps the request's source IP (from `ConnectInfo`) to a subject
+  via `[[identity.ip_rules]]` CIDR entries; first match wins.
+- **`ldap`** — resolves a subject via an LDAP directory lookup, gated behind
+  the `id-ldap` Cargo feature (`cargo build --features id-ldap`). A cache hit
+  returns the subject immediately; a cache miss returns `None` for *this*
+  request and fires a background lookup (`tokio::spawn`) that fills a TTL
+  cache, so later requests from the same key attribute correctly — the
+  directory round-trip is never on the request's critical path. Configure it
+  with:
+
+  ```toml
+  [identity.ldap]
+  url = "ldaps://dir.example.com"
+  base_dn = "dc=example,dc=com"
+  filter = "(uid={key})"
+  attribute = "mail"
+  key_source = "header:x-remote-user"  # or "ip"
+  cache_ttl_secs = 300
+  ```
+
+  If `order` lists `ldap` but the binary wasn't built with `id-ldap`, or no
+  `[identity.ldap]` block is configured, the resolver is skipped with a
+  logged warning rather than failing startup. Building with LDAP support:
+
+  ```bash
+  cargo build --features id-ldap
+  ```
+
+- **No secrets in logs.** An LDAP bind password, a trusted-header value, and
+  `subjectId` itself are never logged at info level — only resolver name and
+  cache hit/miss.
+
 ## Ingestion contract v1
 
 - `POST /v1/w/{account}/{key}/events` with `Authorization: Bearer <secret>`
