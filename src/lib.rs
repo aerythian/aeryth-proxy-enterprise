@@ -5,6 +5,9 @@ pub use config::{is_tls_safe, Config, IngestConfig};
 
 pub mod error;
 
+pub mod event;
+pub use event::{ToolStatus, UsageEvent};
+
 pub mod telemetry;
 
 pub const NAME: &str = "aeryth-proxy-enterprise";
