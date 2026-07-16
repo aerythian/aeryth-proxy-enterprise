@@ -28,13 +28,24 @@ impl Default for Config {
 }
 
 /// Only https, or http to localhost, may carry a secret.
+#[must_use]
 pub fn is_tls_safe(url: &str) -> bool {
     if let Some(rest) = url.strip_prefix("https://") {
         return !rest.is_empty();
     }
     if let Some(rest) = url.strip_prefix("http://") {
-        let host = rest.split(['/', ':']).next().unwrap_or("");
-        return matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+        let authority = rest.split('/').next().unwrap_or("");
+        // Bracketed IPv6 form, e.g. "[::1]" or "[::1]:3000".
+        if let Some(inner) = authority.strip_prefix('[') {
+            let host = inner.split(']').next().unwrap_or("");
+            return host == "::1";
+        }
+        // Bare IPv6 loopback, e.g. "::1" or "::1:3000" (no brackets).
+        if authority == "::1" || authority.starts_with("::1:") {
+            return true;
+        }
+        let host = authority.split(':').next().unwrap_or("");
+        return matches!(host, "localhost" | "127.0.0.1");
     }
     false
 }
@@ -55,6 +66,14 @@ struct FileConfig {
 }
 
 impl Config {
+    /// Loads config from defaults, then `~/.aeryth/config.toml` (or
+    /// `AERYTH_CONFIG`), then environment variables, in that precedence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the config file exists but cannot be read or
+    /// parsed, if a numeric env var fails to parse, or if the resolved
+    /// upstream URL is not TLS-safe (see [`is_tls_safe`]).
     pub fn load() -> anyhow::Result<Self> {
         let path = std::env::var("AERYTH_CONFIG")
             .ok()
@@ -64,12 +83,12 @@ impl Config {
             Some(p) if p.exists() => toml::from_str::<FileConfig>(&std::fs::read_to_string(p)?)?,
             _ => FileConfig::default(),
         };
-        Self::from_sources(Some(file), env_map())
+        Self::from_sources(Some(file), &env_map())
     }
 
     fn from_sources(
         file: Option<FileConfig>,
-        env: HashMap<String, String>,
+        env: &HashMap<String, String>,
     ) -> anyhow::Result<Self> {
         let mut cfg = Config::default();
         if let Some(f) = file {
@@ -93,7 +112,7 @@ impl Config {
             cfg.port = v.parse()?;
         }
         if let Some(v) = env.get("AERYTH_UPSTREAM") {
-            cfg.anthropic_upstream = v.clone();
+            v.clone_into(&mut cfg.anthropic_upstream);
         }
         if let Some(v) = env.get("AERYTH_MODE_POLL_SECS") {
             cfg.mode_poll_secs = v.parse()?;
@@ -153,9 +172,19 @@ mod tests {
     }
 
     #[test]
+    fn tls_safe_accepts_ipv6_loopback_forms() {
+        assert!(is_tls_safe("http://::1"));
+        assert!(is_tls_safe("http://::1:3000"));
+        assert!(is_tls_safe("http://[::1]"));
+        assert!(is_tls_safe("http://[::1]:3000"));
+        assert!(!is_tls_safe("http://[::2]"));
+        assert!(!is_tls_safe("http://::2"));
+    }
+
+    #[test]
     fn env_overrides_defaults() {
         std::env::set_var("PROXY_PORT", "9099");
-        let cfg = Config::from_sources(None, env_map()).unwrap();
+        let cfg = Config::from_sources(None, &env_map()).unwrap();
         assert_eq!(cfg.port, 9099);
         std::env::remove_var("PROXY_PORT");
     }
