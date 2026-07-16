@@ -13,6 +13,9 @@ pub mod telemetry;
 pub mod usage;
 pub use usage::{Usage, UsageParser};
 
+pub mod providers;
+pub use providers::{catalog::Catalog, Provider};
+
 pub const NAME: &str = "aeryth-proxy-enterprise";
 
 #[cfg(test)]
