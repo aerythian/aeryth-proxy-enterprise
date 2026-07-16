@@ -29,7 +29,48 @@ pub use providers::{catalog::Catalog, Provider};
 pub mod modules;
 pub use modules::{Module, Registry, RequestCtx};
 
+pub mod server;
+pub use server::{build_router, run};
+
 pub const NAME: &str = "aeryth-proxy-enterprise";
+
+/// Shared, immutable per-process state handed to every request.
+pub struct AppState {
+    pub http: reqwest::Client,
+    pub catalog: Catalog,
+    pub ingest: Option<Ingest>,
+    pub mode: ModeController,
+    pub registry: Registry,
+}
+
+impl AppState {
+    /// Builds the upstream HTTP client (no redirects, bounded timeouts) and
+    /// wires the catalog, ingest, mode controller and module registry from
+    /// `cfg`. `Config::load`/`from_sources` already enforce the TLS-safe
+    /// guardrail on the upstream before this runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the upstream `reqwest::Client` fails to build.
+    pub fn from_config(cfg: Config) -> anyhow::Result<std::sync::Arc<Self>> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(45))
+            .build()?;
+        let catalog = Catalog::from_config(&cfg);
+        let ingest = cfg.ingest.as_ref().map(|i| Ingest::spawn(i, http.clone()));
+        let mode = ModeController::spawn(&cfg, http.clone());
+        let registry = Registry::from_config(&cfg);
+        Ok(std::sync::Arc::new(Self {
+            http,
+            catalog,
+            ingest,
+            mode,
+            registry,
+        }))
+    }
+}
 
 #[cfg(test)]
 mod tests {
