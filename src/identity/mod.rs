@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod chain;
 pub mod header;
 pub mod ip;
 pub mod ldap;
