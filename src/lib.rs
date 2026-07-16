@@ -11,6 +11,9 @@ pub use event::{ToolStatus, UsageEvent};
 pub mod ingest;
 pub use ingest::Ingest;
 
+pub mod mode;
+pub use mode::{Mode, ModeController};
+
 pub mod telemetry;
 
 pub mod usage;
