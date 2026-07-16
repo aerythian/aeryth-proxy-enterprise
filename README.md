@@ -1,0 +1,125 @@
+# aeryth-proxy-enterprise
+
+Aeryth enterprise egress proxy — the data-plane relay for LLM traffic
+governance. This crate is the **Phase 0 slice**: a working relay that routes
+recognized provider traffic, measures token usage without inspecting content,
+and ships those measurements to an optional ingestion endpoint. It never
+blocks or delays the request/response path on the way it is measured.
+
+## The two-product picture
+
+Aeryth ships two related products from this codebase family:
+
+- **Aery OSS** — the open-core relay (this repo's sibling), a drop-in local
+  proxy anyone can run.
+- **Aeryth Enterprise** (this crate) — the same data-plane discipline, built
+  out for enterprise egress governance: provider routing, fail-open
+  measurement, and metadata-only ingestion into a central control plane.
+
+See the product/requirements spec for the full picture:
+`docs/superpowers/specs/2026-07-16-aeryth-proxy-enterprise-prd.md` (in the
+`aeryth` monorepo).
+
+## What this slice does
+
+- Accepts requests shaped like calls to a supported provider (Anthropic, in
+  this slice) and relays them upstream unmodified, streaming the response
+  back to the client as-is.
+- Measures token usage (`tokens_in`/`tokens_out`/model/etc.) by reading the
+  request/response stream in parallel — never buffering the whole response,
+  never altering it.
+- Optionally reports those measurements (metadata only — no bodies, no
+  content) to an ingestion endpoint (contract v1, see below).
+- Polls a kill-switch endpoint for the account's operating mode (`rgpd` /
+  `full`); starts and falls back to `rgpd` if the poll is unavailable.
+- Refuses to guess: a request that doesn't match a known provider host/path
+  gets a `404`, never a blind forward to a default upstream.
+
+## Invariants
+
+- **Fail-open.** Any error in measurement or ingestion is swallowed and
+  logged — never returned to the client, never delays a byte on the hot
+  path. Upstream errors (e.g. a `502` from the provider) are relayed as-is,
+  never masked.
+- **Metadata-only.** No request or response body content is ever logged or
+  shipped to ingestion — only provider, model, host, token counters, and
+  latency.
+- **No secrets in logs.** `Authorization`, `x-api-key`, and body content are
+  never logged.
+- **TLS-safe by construction.** The upstream and any URL carrying a secret
+  must be `https://`, or `http://` to localhost only. An unsafe upstream
+  fails startup; an unsafe ingestion URL disables ingestion (with a logged
+  warning) rather than sending secrets over it.
+- **No blind forwarding.** Unrecognized traffic is rejected, not routed to a
+  default upstream.
+
+## Configuration
+
+Config layers in this order (later overrides earlier):
+built-in defaults `<` `~/.aeryth/config.toml` (or the path in
+`AERYTH_CONFIG`) `<` environment variables.
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `PROXY_PORT` (or `AERYTH_PORT`) | Port the proxy listens on | `8080` |
+| `AERYTH_UPSTREAM` | Anthropic upstream base URL (must be TLS-safe) | `https://api.anthropic.com` |
+| `AERYTH_INGEST_URL` | Ingestion base URL (contract v1) | unset (ingestion disabled) |
+| `AERYTH_INGEST_ACCOUNT` | Ingestion account id | unset |
+| `AERYTH_INGEST_KEY_ID` | Ingestion API key id | unset |
+| `AERYTH_INGEST_SECRET` | Ingestion API secret (sent as `Authorization: Bearer`) | unset |
+| `AERYTH_MODE_POLL_SECS` | How often to poll the kill-switch mode endpoint | `3` |
+| `RUST_LOG` | Log level/filter (standard `tracing` env-filter syntax) | `info` |
+
+Ingestion is only enabled once all four `AERYTH_INGEST_*` values are set
+*and* the resulting URL is TLS-safe; otherwise the proxy runs measurement
+locally (logged only) and skips ingestion.
+
+## Ingestion contract v1
+
+- `POST /v1/w/{account}/{key}/events` with `Authorization: Bearer <secret>`
+  → `202`. Body is a single event, JSON, **camelCase** keys. Cost, CO2,
+  account, and user attribution are computed server-side and never appear
+  in the body.
+- `GET /v1/w/{account}/mode` → `{ "mode": "rgpd" | "full" }`.
+- The ingest queue is bounded (1024 events), drop-newest on overflow
+  (non-blocking `try_send`), posts with a 5s timeout, and does not retry in
+  this slice.
+
+## Running it
+
+```bash
+cargo run
+```
+
+The proxy listens on `http://127.0.0.1:8080` (or `PROXY_PORT`) by default.
+Point any Anthropic-API client at it by setting its base URL to that
+address and sending the same `host` / `x-api-key` / `anthropic-version`
+headers it would send to `api.anthropic.com` — the proxy routes on the
+`host` header and relays the rest through unmodified.
+
+## Dev commands
+
+```bash
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+## Smoke run
+
+With no ingestion configured, the proxy still measures and logs usage
+locally:
+
+```bash
+RUST_LOG=info cargo run
+# in another shell, send an Anthropic-shaped request through the proxy with a real/mock key:
+curl -s http://127.0.0.1:8080/v1/messages \
+  -H "host: api.anthropic.com" -H "x-api-key: $ANTHROPIC_API_KEY" \
+  -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+  -d '{"model":"claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}'
+```
+
+Expected: the response is relayed to the client as-is, and the proxy logs a
+`usage` line carrying `tokens_in`/`tokens_out`/`model`/`latency_ms` — with
+no secret anywhere in the log. If you don't have a real Anthropic key handy,
+point `AERYTH_UPSTREAM` at a local mock upstream instead.
