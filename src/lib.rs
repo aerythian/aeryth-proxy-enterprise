@@ -31,6 +31,9 @@ pub use providers::{catalog::Catalog, Provider};
 pub mod modules;
 pub use modules::{Module, Registry, RequestCtx};
 
+pub mod identity;
+pub use identity::{IdentityInput, IdentityResolver};
+
 pub mod server;
 pub use server::{build_router, run};
 
