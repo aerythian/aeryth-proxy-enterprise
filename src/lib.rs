@@ -8,6 +8,9 @@ pub mod error;
 pub mod event;
 pub use event::{ToolStatus, UsageEvent};
 
+pub mod ingest;
+pub use ingest::Ingest;
+
 pub mod telemetry;
 
 pub mod usage;
