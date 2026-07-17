@@ -19,6 +19,8 @@ dependencies = [
  "dirs",
  "flate2",
  "futures",
+ "hyper",
+ "hyper-util",
  "ipnet",
  "ldap3",
  "reqwest",

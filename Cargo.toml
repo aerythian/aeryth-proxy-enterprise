@@ -27,6 +27,8 @@ toml = "0.8"
 dirs = "5"
 ipnet = "2"
 ldap3 = { version = "0.11", optional = true, default-features = false, features = ["tls-rustls"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 
 [features]
 default = []
