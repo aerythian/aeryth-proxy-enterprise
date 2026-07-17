@@ -86,9 +86,19 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
             Err(e) => tracing::warn!(error = %e, "CONNECT upgrade failed"),
         }
     });
+    // RFC 7231 forbids a Content-Length (or Transfer-Encoding) header on a
+    // 2xx response to CONNECT; hyper's h1 encoder enforces this and aborts
+    // the connection (dropping the pending upgrade) if one is present.
+    // `Body::empty()` reports an *exact* zero-length size hint, and axum's
+    // router unconditionally back-fills a `content-length` header from that
+    // hint on every top-level response — so an empty-stream body (unknown,
+    // not exact, size hint) is used instead to keep the response header-free
+    // and let the upgrade complete.
     Response::builder()
         .status(StatusCode::OK)
-        .body(Body::empty())
+        .body(Body::from_stream(futures::stream::empty::<
+            Result<bytes::Bytes, std::io::Error>,
+        >()))
         .expect("valid 200")
 }
 
