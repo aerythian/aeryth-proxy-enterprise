@@ -280,6 +280,62 @@ action = "block"
 - `redirect` (rewriting the upstream/account for a request) is a planned
   future action, not implemented in this slice.
 
+## Content governance (MITM) — setup
+
+Everything above (relay, CONNECT/Shadow-AI, policy) observes **metadata
+only** — destinations, hosts, token counts — never request/response
+content. Content governance (reading inside the TLS tunnel, so DLP-style
+rules can act on it) is a separate, opt-in capability with its own
+foundation shipped in this slice: a proxy-managed private CA and per-host
+leaf certs. This is **cert machinery only** — no TLS termination and no
+body capture happen yet (that's Phase B).
+
+MITM is triple-gated, and all three gates must be satisfied before any
+content is ever read:
+
+1. **Compile-time**: the `mitm` Cargo feature (a heavy dependency, `rcgen`,
+   only linked when you opt in):
+
+   ```bash
+   cargo build --features mitm
+   ```
+
+2. **Runtime**: `[mitm].enabled = true` in config (or
+   `AERYTH_MITM_ENABLED=true`) — off by default even in a `mitm`-featured
+   binary.
+3. **Backend mode**: content is only ever captured when the account's
+   backend mode is `full` (Phase B wires this gate to the capture path;
+   this slice only builds the cert machinery it will use).
+
+On first start with `[mitm].enabled = true`, the proxy generates a private
+CA under `[mitm].ca_dir` (default `~/.aeryth/ca`) and persists it as
+`ca-cert.pem` + `ca-key.pem`. **The CA private key never leaves the host,
+is never logged, and is written owner-only (`0600` on Unix).** Subsequent
+starts reload the same CA instead of regenerating it.
+
+IT distributes the CA's *public* certificate to the fleet (GPO/MDM) so
+managed devices trust the per-host certs the proxy will present once TLS
+termination lands in Phase B. Fetch it from the running proxy:
+
+```bash
+curl http://127.0.0.1:8080/_aeryth/ca.pem
+```
+
+```toml
+[mitm]
+enabled = true
+ca_dir = "/etc/aeryth/ca"   # default: ~/.aeryth/ca
+```
+
+**Without MITM, the proxy sees destinations and token metadata only** — it
+never reads request or response content. MITM is required *only* for
+content-reading capabilities (DLP-style inspection, coming in Phase C) and
+is subject to the RGPD gate for that use: a documented legal basis, a DPIA,
+and CSE (works council) consultation before it is switched on for real
+traffic. Phase B (TLS termination + capture) and Phase C (encrypted
+content channel + DLP) are forthcoming; this slice ships and verifies only
+the CA/cert foundation they depend on.
+
 ## Ingestion contract v1
 
 - `POST /v1/w/{account}/{key}/events` with `Authorization: Bearer <secret>`
