@@ -34,6 +34,9 @@ pub use modules::{Module, Registry, RequestCtx};
 pub mod identity;
 pub use identity::{IdentityInput, IdentityResolver};
 
+pub mod shadow;
+pub use shadow::ShadowCatalog;
+
 pub mod server;
 pub use server::{build_router, run};
 
