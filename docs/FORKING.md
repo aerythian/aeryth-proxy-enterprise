@@ -81,6 +81,33 @@ In the canonical upstream repo itself, neither variable is set, so the gate's
 notice and exits 0 — it only enforces inside a real fork that has an upstream
 base to diff against.
 
+### WARNING: an unconfigured fork is green but unenforced
+
+If `AERYTH_UPSTREAM_REMOTE` is unset or wrong, or the "fetch upstream" step
+fails for any reason (bad URL, network hiccup, private-repo auth), the base
+ref never resolves. By default `core-gate` treats that as "not a fork
+context" and **skips — the job goes green having enforced nothing at all.**
+A fork that never got around to configuring its upstream remote looks exactly
+as healthy in CI as one that is fully protected.
+
+Fork operators should:
+
+1. **Set the repo variable `AERYTH_GATE_STRICT=1`** (Settings → Secrets and
+   variables → Actions → Variables). With this set (or the CLI's `--strict`
+   flag), a base ref that fails to resolve makes `core-gate` **fail the
+   build** instead of skipping — so a misconfigured upstream is loud, not
+   silent.
+2. **Verify the gate actually ran** by checking that the `core-gate` job's
+   log does **not** contain the string `skipping`. A skip notice there means
+   the gate did not check anything on that run, strict or not.
+
+Because a fork controls its own CI runner (and can edit the workflow file,
+disable the job, or fork without ever adding the upstream remote), this gate
+is an **advisory guardrail against accidental core drift** — a good-faith
+fork keeping itself honest — **not a hard security boundary**. Nothing stops
+an adversarial fork operator from removing the gate outright; treat it as a
+correctness aid, not enforcement against a hostile actor.
+
 ## Worked example: LDAP vs Kerberos
 
 - **Client A** (`clients/example-acme/`): `features = "id-ldap"` +

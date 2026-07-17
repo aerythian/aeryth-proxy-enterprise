@@ -18,22 +18,44 @@ pub fn violations<'a, I: IntoIterator<Item = &'a str>>(paths: I) -> Vec<String> 
 }
 
 /// Runs the gate: diff `<base>..HEAD`, fail if any non-overlay path changed.
-/// Fail-safe: if `base` can't be resolved (canonical repo / shallow clone),
-/// print a skip notice and succeed — the gate only enforces in a real fork.
+/// Fail-safe (non-strict): if `base` can't be resolved (canonical repo /
+/// shallow clone / misconfigured fork), print a skip notice and succeed — the
+/// gate only enforces in a real fork that can resolve its upstream base.
+/// Strict (`strict == true`): an unresolved `base` is treated as a failure
+/// instead, so a fork that forgets to configure its upstream doesn't get a
+/// silent, unenforced green build.
 ///
 /// # Errors
 /// Returns an error only if `git` cannot be executed at all.
-pub fn run(base: &str) -> anyhow::Result<bool> {
+pub fn run(base: &str, strict: bool) -> anyhow::Result<bool> {
     // Does the base ref exist?
     let exists = Command::new("git")
         .args(["rev-parse", "--verify", "--quiet", base])
         .output()?;
     if !exists.status.success() {
+        if strict {
+            eprintln!(
+                "core-gate: ERROR — base ref '{base}' not found and --strict set — \
+                 refusing to pass without enforcement; configure \
+                 AERYTH_UPSTREAM_REMOTE/AERYTH_GATE_BASE"
+            );
+            return Ok(false);
+        }
         println!("core-gate: base ref '{base}' not found — skipping (not a fork context).");
         return Ok(true);
     }
+    // `--no-renames`: with rename detection on, `git mv src/x.rs clients/acme/x.rs`
+    // is reported as a single renamed entry at the destination path, hiding the
+    // core deletion (`src/x.rs`) and disguising it as a plain overlay addition.
+    // Disabling rename detection reports both the deletion and the addition as
+    // separate paths, so the core deletion is still visible to the gate.
     let out = Command::new("git")
-        .args(["diff", "--name-only", &format!("{base}..HEAD")])
+        .args([
+            "diff",
+            "--no-renames",
+            "--name-only",
+            &format!("{base}..HEAD"),
+        ])
         .output()?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let paths: Vec<&str> = stdout

@@ -17,6 +17,11 @@ enum Cmd {
     CoreGate {
         #[arg(long, default_value = "upstream/main")]
         base: String,
+        /// Fail instead of skipping when `base` can't be resolved (e.g. a
+        /// fork that forgot to configure its upstream remote). Also enabled
+        /// by setting the env var `AERYTH_GATE_STRICT` to "1" or "true".
+        #[arg(long)]
+        strict: bool,
     },
     /// Scaffold a new client overlay from clients/_template.
     NewClient { name: String },
@@ -31,14 +36,21 @@ enum Cmd {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::CoreGate { base } => {
-            if core_gate::run(&base)? {
+        Cmd::CoreGate { base, strict } => {
+            let env_strict =
+                std::env::var("AERYTH_GATE_STRICT").is_ok_and(|v| matches!(v.trim(), "1" | "true"));
+            let strict = strict || env_strict;
+            if core_gate::run(&base, strict)? {
                 Ok(())
             } else {
                 std::process::exit(1)
             }
         }
         Cmd::NewClient { name } => {
+            anyhow::ensure!(
+                !name.contains('/') && !name.contains('\\') && !name.starts_with('.'),
+                "invalid client name '{name}': must not contain '/', '\\\\', or start with '.'"
+            );
             let dst = std::path::Path::new("clients").join(&name);
             anyhow::ensure!(!dst.exists(), "client '{name}' already exists");
             let tpl = std::path::Path::new("clients").join("_template");
@@ -86,6 +98,14 @@ mod tests {
     #[test]
     fn parses_core_gate_with_default_base() {
         let cli = Cli::parse_from(["xtask", "core-gate"]);
-        assert!(matches!(cli.cmd, Cmd::CoreGate { base } if base == "upstream/main"));
+        assert!(
+            matches!(cli.cmd, Cmd::CoreGate { base, strict } if base == "upstream/main" && !strict)
+        );
+    }
+
+    #[test]
+    fn parses_core_gate_with_strict_flag() {
+        let cli = Cli::parse_from(["xtask", "core-gate", "--strict"]);
+        assert!(matches!(cli.cmd, Cmd::CoreGate { strict, .. } if strict));
     }
 }

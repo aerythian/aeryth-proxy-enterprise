@@ -9,6 +9,10 @@ pub fn parse_features(contents: &str) -> Vec<String> {
         }
         if let Some(rest) = line.strip_prefix("features") {
             if let Some(val) = rest.trim_start().strip_prefix('=') {
+                // Strip a trailing inline `# comment` before extracting the
+                // quoted value, so `features = "id-ldap"  # note` doesn't
+                // fold the comment text into the last feature name.
+                let val = val.split('#').next().unwrap_or("");
                 return val
                     .trim()
                     .trim_matches('"')
@@ -34,5 +38,13 @@ mod tests {
         );
         assert!(parse_features("features = \"\"").is_empty());
         assert!(parse_features("nothing here").is_empty());
+    }
+
+    #[test]
+    fn strips_trailing_inline_comment() {
+        assert_eq!(
+            parse_features("features = \"id-ldap\" # x"),
+            vec!["id-ldap"]
+        );
     }
 }

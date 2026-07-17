@@ -37,6 +37,10 @@ jobs:
         env:
           AERYTH_UPSTREAM_REMOTE: ${{ vars.AERYTH_UPSTREAM_REMOTE }}
       - name: Core-integrity gate
+        # Canonical repo stays non-strict by default (no upstream to diff against).
+        # Forks should set the repo variable AERYTH_GATE_STRICT=1 so a missing/
+        # misconfigured upstream base fails the build instead of silently skipping.
         run: cargo run -p xtask -- core-gate --base "${AERYTH_GATE_BASE:-upstream/main}"
         env:
           AERYTH_GATE_BASE: ${{ vars.AERYTH_GATE_BASE }}
+          AERYTH_GATE_STRICT: ${{ vars.AERYTH_GATE_STRICT }}
