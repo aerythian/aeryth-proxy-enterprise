@@ -137,6 +137,83 @@ subject = "corp-lan"
   `subjectId` itself are never logged at info level — only resolver name and
   cache hit/miss.
 
+## Forward proxy & Shadow AI
+
+Beyond the relay path above, this crate is also a real HTTP **forward
+proxy**: point any client's `HTTPS_PROXY` (or `https_proxy`) at it —
+`HTTPS_PROXY=http://proxy:8080` — and it accepts `CONNECT host:443`,
+tunnels the bytes through untouched, and records the destination for the
+Shadow-AI inventory.
+
+This gives two ingress modes, chosen by how a client is configured:
+
+- **Relay / base-URL** (above) — point a client's API base URL at this
+  proxy for a *recognized provider*. Full token measurement (`tokens_in`,
+  `tokens_out`, model, latency) because the request/response is a known
+  shape the proxy can read.
+- **CONNECT / forward-proxy** (this section) — point a client's
+  `HTTPS_PROXY` at this proxy for *everything else*. The proxy sees only
+  the destination host (from the TLS `CONNECT` target) and cannot read
+  inside the encrypted tunnel, so it records **destination observation
+  only**: no tokens, no model, no content.
+
+### How it works
+
+1. The proxy parses the `CONNECT` target's authority (`host:port`).
+   A malformed target gets a clean `400`, never a panic.
+2. **Anti open-relay:** the port must be in `connect_allowed_ports`
+   (default `[443]`); anything else gets a `403` and no tunnel is opened.
+   An empty allowlist denies all `CONNECT`s.
+3. If shadow classification is enabled, the host is classified —
+   `approved` (a known LLM API), `shadow` (a known consumer AI tool), or
+   `unknown` — and a **metadata-only** usage event is emitted
+   fire-and-forget to the same ingestion pipeline as the relay path:
+   `host` + `toolStatus` (+ subject/app-source) only. `tokens*`, `model`,
+   and `provider` are always `None` on this path — TLS content never
+   touches Aeryth.
+4. The proxy responds `200`, then upgrades the connection and pipes bytes
+   bidirectionally to a raw TCP connection to the real destination. No
+   decryption, no buffering, no inspection of the tunnelled bytes.
+
+### Invariants
+
+- **Never blocks / fails open.** Classification and event emission are
+  fire-and-forget and never delay or break the tunnel. If ingestion is
+  down, the event is dropped — the tunnel is never dropped.
+- **Metadata only.** The CONNECT path never decrypts, buffers, or
+  inspects bytes; a shadow event carries only `host` + `toolStatus` (+
+  subject/app-source).
+- **No secrets in logs.** The CONNECT path logs only destination `host`,
+  `port`, and classification — never body content (there is none to see)
+  or auth headers. `subjectId` is not logged at info level.
+- **Anti open-relay.** `CONNECT` only tunnels to ports in
+  `connect_allowed_ports`; every other port is refused with `403`.
+- **Runtime toggle, not a Cargo feature.** Shadow classification has no
+  heavy/optional dependencies, so it's gated by `[shadow].enabled`
+  (config), not a build-time feature. When disabled, `CONNECT` still
+  tunnels normally — it just emits no shadow event.
+
+### Configuration
+
+```toml
+[shadow]
+enabled = true                 # runtime toggle; default true
+approved_hosts = ["anthropic.com", "openai.com", "googleapis.com", "..."]
+shadow_hosts = ["chat.openai.com", "chatgpt.com", "claude.ai", "..."]
+
+connect_allowed_ports = [443]  # anti open-relay; empty = deny all CONNECTs
+```
+
+- `approved_hosts` / `shadow_hosts` are lowercased host **substrings**;
+  a destination host matching an `approved_hosts` entry wins over a
+  `shadow_hosts` match, and anything matching neither is `unknown`.
+  Both lists ship with sensible defaults (major LLM APIs as `approved`;
+  major consumer AI chat apps as `shadow`) and are only overridable via
+  the config file (no env var), same as `connect_allowed_ports`.
+- `AERYTH_SHADOW_ENABLED` (env var) overrides `[shadow].enabled` — set it
+  to `false` or `0` to disable shadow classification/observation
+  entirely; any other value (or unset) leaves it enabled.
+
 ## Ingestion contract v1
 
 - `POST /v1/w/{account}/{key}/events` with `Authorization: Bearer <secret>`
