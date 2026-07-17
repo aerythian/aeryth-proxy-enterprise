@@ -44,10 +44,11 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
     }
 
     // Anti-DoS: bound the number of simultaneously-open tunnels. Acquired
-    // after the port gate and shadow observation so a refusal here still
-    // reflects a legitimately-vetted request, and moved into the spawned
-    // task below so it's held for the tunnel's whole lifetime and released
-    // (via `Drop`) the moment the tunnel closes.
+    // after the port gate, shadow observation, and policy evaluation (a
+    // `block` short-circuits above, before a permit is ever taken) so a
+    // refusal here still reflects a legitimately-vetted request, and moved
+    // into the spawned task below so it's held for the tunnel's whole
+    // lifetime and released (via `Drop`) the moment the tunnel closes.
     let Ok(permit) = state.tunnel_permits.clone().try_acquire_owned() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "tunnel capacity reached").into_response();
     };

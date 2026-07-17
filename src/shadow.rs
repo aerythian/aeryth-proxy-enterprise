@@ -28,7 +28,7 @@ impl ShadowCatalog {
 
     #[must_use]
     pub fn classify(&self, host: &str) -> ToolStatus {
-        let h = host.to_lowercase();
+        let h = host.trim_end_matches('.').to_lowercase();
         if self.approved.iter().any(|a| host_matches(&h, a)) {
             ToolStatus::Approved
         } else if self.shadow.iter().any(|s| host_matches(&h, s)) {
@@ -72,6 +72,18 @@ mod tests {
             cat.classify("random.example.com"),
             ToolStatus::Unknown
         ));
+    }
+
+    #[test]
+    fn classify_ignores_trailing_dot() {
+        let cat = ShadowCatalog::from_config(&Config::default());
+        // A trailing dot denotes an absolute FQDN and still resolves via DNS
+        // (`lookup_host`), so it must not evade classification.
+        assert!(matches!(
+            cat.classify("api.anthropic.com."),
+            ToolStatus::Approved
+        ));
+        assert!(matches!(cat.classify("claude.ai."), ToolStatus::Shadow));
     }
 
     #[test]

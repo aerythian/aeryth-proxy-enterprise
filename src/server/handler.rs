@@ -47,9 +47,12 @@ async fn try_handle(
         .to_string();
     let app_source = extract_app_source(&in_headers);
     // Route first; never blind-forward. Identity resolution (which may
-    // trigger an LDAP background fill on a cache miss) only runs below, for
-    // requests that will actually be forwarded — unroutable 404s must not
-    // be an amplification surface for directory lookups.
+    // trigger an LDAP background fill on a cache miss) only runs below,
+    // after routing, so unroutable 404s don't trigger it — they must not
+    // be an amplification surface for directory lookups. This still runs
+    // ahead of the policy decision below, since a `block` may key off
+    // `subject:` rules and so needs identity resolved even for requests
+    // that end up refused.
     let provider = state
         .catalog
         .route(&host, &path)

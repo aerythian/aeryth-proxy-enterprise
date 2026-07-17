@@ -21,7 +21,11 @@ impl Action {
         match s {
             "block" => Action::Block,
             "warn" => Action::Warn,
-            _ => Action::Allow,
+            "allow" => Action::Allow,
+            _ => {
+                tracing::warn!(action = %s, "unrecognized policy action; treating as allow");
+                Action::Allow
+            }
         }
     }
 }
@@ -58,7 +62,7 @@ impl RuleMatch {
             RuleMatch::Any => true,
             RuleMatch::Classification(c) => same_status(*c, ctx.classification),
             RuleMatch::HostSuffix(suffix) => {
-                let h = ctx.host.to_lowercase();
+                let h = ctx.host.trim_end_matches('.').to_lowercase();
                 h == *suffix || h.ends_with(&format!(".{suffix}"))
             }
             RuleMatch::Subject(id) => ctx.subject == Some(id.as_str()),
@@ -184,6 +188,31 @@ mod tests {
             e.evaluate(&ctx("sub.claude.ai", ToolStatus::Unknown, None)),
             Action::Warn
         ); // host suffix
+    }
+
+    #[test]
+    fn parse_known_actions_still_parse_correctly() {
+        assert_eq!(Action::parse("allow"), Action::Allow);
+        assert_eq!(Action::parse("warn"), Action::Warn);
+        assert_eq!(Action::parse("block"), Action::Block);
+    }
+
+    #[test]
+    fn host_suffix_ignores_trailing_dot() {
+        let mut cfg = Config::default();
+        cfg.policy.rules = vec![crate::config::PolicyRuleCfg {
+            r#match: "host:api.anthropic.com".into(),
+            action: "block".into(),
+        }];
+        let e = PolicyEngine::from_config(&cfg);
+        assert_eq!(
+            e.evaluate(&ctx("api.anthropic.com.", ToolStatus::Approved, None)),
+            Action::Block
+        );
+        assert_eq!(
+            e.evaluate(&ctx("api.anthropic.com", ToolStatus::Approved, None)),
+            Action::Block
+        );
     }
 
     #[test]
