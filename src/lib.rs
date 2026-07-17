@@ -37,6 +37,9 @@ pub use identity::{IdentityInput, IdentityResolver};
 pub mod shadow;
 pub use shadow::ShadowCatalog;
 
+pub mod policy;
+pub use policy::{Action, PolicyEngine};
+
 pub mod server;
 pub use server::{build_router, run};
 
