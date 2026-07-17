@@ -74,12 +74,23 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
         }
     }
 
+    // Anti-DoS: bound the number of simultaneously-open tunnels. Acquired
+    // after the port gate and shadow observation so a refusal here still
+    // reflects a legitimately-vetted request, and moved into the spawned
+    // task below so it's held for the tunnel's whole lifetime and released
+    // (via `Drop`) the moment the tunnel closes.
+    let Ok(permit) = state.tunnel_permits.clone().try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "tunnel capacity reached").into_response();
+    };
+
     // 200, then upgrade + blind tunnel in the background.
     let addr = format!("{host}:{port}");
+    let block_reserved = state.connect_block_reserved;
     tokio::spawn(async move {
+        let _permit = permit;
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                if let Err(e) = tunnel(TokioIo::new(upgraded), &addr).await {
+                if let Err(e) = tunnel(TokioIo::new(upgraded), &addr, block_reserved).await {
                     tracing::warn!(error = %e, "CONNECT tunnel closed with error");
                 }
             }
@@ -122,11 +133,49 @@ fn target(req: &Request) -> Option<(String, u16)> {
     Some((host, port))
 }
 
-async fn tunnel<T>(mut client: T, addr: &str) -> std::io::Result<()>
+/// True for loopback/private/link-local/unspecified/broadcast addresses —
+/// the ranges a CONNECT tunnel must never reach when `block_reserved` is set,
+/// since they'd let an attacker pivot the proxy at internal/cloud-metadata
+/// services (SSRF).
+fn is_reserved(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+        }
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+    }
+}
+
+/// Resolves `addr` (host:port), optionally vets every candidate against
+/// `is_reserved`, and connects to the first (vetted) resolved `SocketAddr`
+/// directly — never re-resolving the hostname — so the address that was
+/// checked is the address that's dialed, with no TOCTOU window for DNS to
+/// rebind in between.
+async fn tunnel<T>(mut client: T, addr: &str, block_reserved: bool) -> std::io::Result<()>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut server = TcpStream::connect(addr).await?;
+    let mut candidates: Vec<std::net::SocketAddr> = tokio::net::lookup_host(addr).await?.collect();
+    if block_reserved {
+        candidates.retain(|c| !is_reserved(c.ip()));
+    }
+    let Some(vetted) = candidates.into_iter().next() else {
+        tracing::warn!(%addr, "CONNECT to reserved/blocked address refused");
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "destination address refused",
+        ));
+    };
+    let mut server = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        TcpStream::connect(&vetted),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
     copy_bidirectional(&mut client, &mut server).await?;
     Ok(())
 }

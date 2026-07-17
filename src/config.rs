@@ -9,6 +9,12 @@ pub struct Config {
     pub identity: IdentityConfig,
     pub shadow: ShadowConfig,
     pub connect_allowed_ports: Vec<u16>,
+    /// Upper bound on simultaneously-open CONNECT tunnels (anti-DoS). A new
+    /// CONNECT is refused with `503` once this many tunnels are live.
+    pub max_connect_tunnels: usize,
+    /// Default-deny CONNECT destinations that resolve to a loopback,
+    /// private, link-local, unspecified, or broadcast address (anti-SSRF).
+    pub connect_block_reserved: bool,
 }
 
 /// Shadow-AI classification config: whether the CONNECT ingress classifies
@@ -26,12 +32,11 @@ impl Default for ShadowConfig {
         Self {
             enabled: true,
             approved_hosts: [
-                "anthropic.com",
-                "openai.com",
-                "googleapis.com",
+                "api.anthropic.com",
+                "api.openai.com",
                 "generativelanguage.googleapis.com",
                 "openrouter.ai",
-                "azure.com",
+                "openai.azure.com",
             ]
             .iter()
             .map(|s| (*s).to_string())
@@ -55,6 +60,10 @@ impl Default for ShadowConfig {
 
 fn default_connect_ports() -> Vec<u16> {
     vec![443]
+}
+
+fn default_max_connect_tunnels() -> usize {
+    512
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +137,8 @@ impl Default for Config {
             identity: IdentityConfig::default(),
             shadow: ShadowConfig::default(),
             connect_allowed_ports: default_connect_ports(),
+            max_connect_tunnels: default_max_connect_tunnels(),
+            connect_block_reserved: true,
         }
     }
 }
@@ -180,6 +191,10 @@ struct FileConfig {
     shadow: FileShadow,
     #[serde(default)]
     connect_allowed_ports: Option<Vec<u16>>,
+    #[serde(default)]
+    max_connect_tunnels: Option<usize>,
+    #[serde(default)]
+    connect_block_reserved: Option<bool>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -269,6 +284,12 @@ impl Config {
             }
             if let Some(p) = f.connect_allowed_ports {
                 cfg.connect_allowed_ports = p;
+            }
+            if let Some(m) = f.max_connect_tunnels {
+                cfg.max_connect_tunnels = m;
+            }
+            if let Some(b) = f.connect_block_reserved {
+                cfg.connect_block_reserved = b;
             }
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {

@@ -79,6 +79,10 @@ async fn connect_tunnels_and_records_shadow() {
         identity: aeryth_proxy_enterprise::config::IdentityConfig::default(),
         shadow,
         connect_allowed_ports: vec![echo_addr.port()],
+        max_connect_tunnels: 512,
+        // The echo server this test tunnels to is on 127.0.0.1 (loopback);
+        // the default-deny-reserved guard would otherwise refuse it.
+        connect_block_reserved: false,
     };
     let app = build_router(AppState::from_config(&cfg).unwrap());
     let proxyl = TcpListener::bind("127.0.0.1:0").await.unwrap();

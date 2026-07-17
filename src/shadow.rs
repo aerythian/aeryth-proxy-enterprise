@@ -29,14 +29,24 @@ impl ShadowCatalog {
     #[must_use]
     pub fn classify(&self, host: &str) -> ToolStatus {
         let h = host.to_lowercase();
-        if self.approved.iter().any(|a| h.contains(a.as_str())) {
+        if self.approved.iter().any(|a| host_matches(&h, a)) {
             ToolStatus::Approved
-        } else if self.shadow.iter().any(|s| h.contains(s.as_str())) {
+        } else if self.shadow.iter().any(|s| host_matches(&h, s)) {
             ToolStatus::Shadow
         } else {
             ToolStatus::Unknown
         }
     }
+}
+
+/// True iff `host` *is* `entry`, or is a subdomain of it (`host` ends with
+/// `.entry`). Both inputs are expected already-lowercased. A raw substring
+/// match would let `chat.openai.com` match an approved entry `openai.com`
+/// (false Approved) or `api.anthropic.com.evil.tld` match `anthropic.com`
+/// (false positive on an attacker-controlled domain); this enforces the
+/// label boundary instead.
+fn host_matches(host: &str, entry: &str) -> bool {
+    host == entry || host.ends_with(&format!(".{entry}"))
 }
 
 #[cfg(test)]
@@ -60,6 +70,35 @@ mod tests {
         assert!(matches!(cat.classify("claude.ai"), ToolStatus::Shadow));
         assert!(matches!(
             cat.classify("random.example.com"),
+            ToolStatus::Unknown
+        ));
+    }
+
+    #[test]
+    fn classify_respects_domain_boundaries() {
+        let cat = ShadowCatalog::from_config(&Config::default());
+        // chat.openai.com is a shadow default host, not a subdomain of any
+        // approved entry (approved hosts are API-specific, e.g. api.openai.com).
+        assert!(matches!(
+            cat.classify("chat.openai.com"),
+            ToolStatus::Shadow
+        ));
+        assert!(matches!(
+            cat.classify("api.openai.com"),
+            ToolStatus::Approved
+        ));
+        assert!(matches!(
+            cat.classify("resource.openai.azure.com"),
+            ToolStatus::Approved
+        ));
+        // Neither a subdomain of an approved entry nor an exact/subdomain
+        // match of a shadow entry — must NOT false-positive via substring.
+        assert!(matches!(
+            cat.classify("openai.company.com"),
+            ToolStatus::Unknown
+        ));
+        assert!(matches!(
+            cat.classify("api.anthropic.com.evil.tld"),
             ToolStatus::Unknown
         ));
     }

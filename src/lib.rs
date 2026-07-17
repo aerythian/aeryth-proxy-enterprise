@@ -52,6 +52,13 @@ pub struct AppState {
     pub identity: crate::identity::chain::IdentityChain,
     pub shadow: crate::shadow::ShadowCatalog,
     pub connect_allowed_ports: Vec<u16>,
+    /// Bounds the number of simultaneously-open CONNECT tunnels (anti-DoS).
+    /// A permit is acquired before spawning a tunnel task and held for its
+    /// lifetime, released automatically on drop when the tunnel closes.
+    pub tunnel_permits: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Default-deny CONNECT destinations that resolve to a reserved
+    /// (loopback/private/link-local/unspecified/broadcast) address.
+    pub connect_block_reserved: bool,
 }
 
 impl AppState {
@@ -94,6 +101,10 @@ impl AppState {
             identity,
             shadow,
             connect_allowed_ports: cfg.connect_allowed_ports.clone(),
+            tunnel_permits: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                cfg.max_connect_tunnels,
+            )),
+            connect_block_reserved: cfg.connect_block_reserved,
         }))
     }
 }
