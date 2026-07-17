@@ -66,6 +66,13 @@ pub struct AppState {
     /// (loopback/private/link-local/unspecified/broadcast) address.
     pub connect_block_reserved: bool,
     pub policy: crate::policy::PolicyEngine,
+    /// The private CA used to mint per-host leaf certs, when the `mitm`
+    /// content-governance capability is compiled in and enabled at runtime.
+    /// `None` when disabled (or the feature is off) — there is no
+    /// request-path behavior in this slice, so `None` simply means the
+    /// CA-serving route (Task 4) responds `404`.
+    #[cfg(feature = "mitm")]
+    pub ca: Option<std::sync::Arc<crate::mitm::CaManager>>,
 }
 
 impl AppState {
@@ -100,6 +107,14 @@ impl AppState {
         let identity = crate::identity::chain::IdentityChain::from_config(cfg);
         let shadow = crate::shadow::ShadowCatalog::from_config(cfg);
         let policy = crate::policy::PolicyEngine::from_config(cfg);
+        #[cfg(feature = "mitm")]
+        let ca = if cfg.mitm.enabled {
+            Some(std::sync::Arc::new(
+                crate::mitm::CaManager::load_or_generate(std::path::Path::new(&cfg.mitm.ca_dir))?,
+            ))
+        } else {
+            None
+        };
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,
@@ -114,6 +129,8 @@ impl AppState {
             )),
             connect_block_reserved: cfg.connect_block_reserved,
             policy,
+            #[cfg(feature = "mitm")]
+            ca,
         }))
     }
 }

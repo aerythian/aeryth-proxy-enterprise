@@ -1,6 +1,8 @@
 use crate::AppState;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::Request;
+#[cfg(feature = "mitm")]
+use axum::response::IntoResponse;
 use axum::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -25,7 +27,28 @@ pub(crate) fn now_ms() -> i64 {
 /// when the router is exercised without connect-info (e.g. `tower::oneshot`
 /// in tests), in which case header-trust resolution still applies.
 pub fn build_router(state: Arc<AppState>) -> Router {
-    Router::new().fallback(
+    let router = Router::new();
+    #[cfg(feature = "mitm")]
+    let router = {
+        let st = state.clone();
+        router.route(
+            "/_aeryth/ca.pem",
+            axum::routing::get(move || {
+                let st = st.clone();
+                async move {
+                    match &st.ca {
+                        Some(ca) => (
+                            [(axum::http::header::CONTENT_TYPE, "application/x-pem-file")],
+                            ca.ca_cert_pem().to_string(),
+                        )
+                            .into_response(),
+                        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        )
+    };
+    router.fallback(
         move |connect: Option<ConnectInfo<SocketAddr>>, req: Request| {
             let st = state.clone();
             let peer = connect.map(|ci| ci.0.ip());

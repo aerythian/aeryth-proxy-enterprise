@@ -31,6 +31,7 @@ fn base_cfg() -> Config {
         max_connect_tunnels: 512,
         connect_block_reserved: false,
         policy: PolicyConfig::default(),
+        mitm: aeryth_proxy_enterprise::config::MitmConfig::default(),
     }
 }
 

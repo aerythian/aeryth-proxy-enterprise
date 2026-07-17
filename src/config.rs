@@ -16,6 +16,32 @@ pub struct Config {
     /// private, link-local, unspecified, or broadcast address (anti-SSRF).
     pub connect_block_reserved: bool,
     pub policy: PolicyConfig,
+    pub mitm: MitmConfig,
+}
+
+/// Content-governance (MITM) config: whether the on-the-fly TLS interception
+/// capability is enabled at runtime (always present in `Config` regardless of
+/// the `mitm` Cargo feature, so config parses either way), and where the
+/// private CA (cert + key) is persisted. OFF by default — this is a heavy,
+/// opt-in capability distinct from the dependency-free runtime toggles
+/// (shadow, policy).
+#[derive(Debug, Clone)]
+pub struct MitmConfig {
+    pub enabled: bool,
+    pub ca_dir: String,
+}
+
+impl Default for MitmConfig {
+    fn default() -> Self {
+        let ca_dir = dirs::home_dir().map_or_else(
+            || ".aeryth/ca".to_string(),
+            |h| h.join(".aeryth").join("ca").to_string_lossy().into_owned(),
+        );
+        Self {
+            enabled: false,
+            ca_dir,
+        }
+    }
 }
 
 /// Policy/re-routing engine config: whether it evaluates requests at all
@@ -171,6 +197,7 @@ impl Default for Config {
             max_connect_tunnels: default_max_connect_tunnels(),
             connect_block_reserved: true,
             policy: PolicyConfig::default(),
+            mitm: MitmConfig::default(),
         }
     }
 }
@@ -229,6 +256,16 @@ struct FileConfig {
     connect_block_reserved: Option<bool>,
     #[serde(default)]
     policy: FilePolicy,
+    #[serde(default)]
+    mitm: FileMitm,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FileMitm {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    ca_dir: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -344,6 +381,7 @@ impl Config {
             if !f.policy.rules.is_empty() {
                 cfg.policy.rules = f.policy.rules;
             }
+            apply_file_mitm(&mut cfg.mitm, f.mitm);
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
@@ -372,6 +410,9 @@ impl Config {
         if let Some(v) = env.get("AERYTH_POLICY_ENABLED") {
             cfg.policy.enabled = v != "false" && v != "0";
         }
+        if let Some(v) = env.get("AERYTH_MITM_ENABLED") {
+            cfg.mitm.enabled = v != "false" && v != "0";
+        }
 
         // Guardrails: an unsafe upstream is fatal; an unsafe ingest URL is disabled.
         if !is_tls_safe(&cfg.anthropic_upstream) {
@@ -384,6 +425,16 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+}
+
+/// Folds a parsed `[mitm]` file section onto the (default-seeded) config.
+fn apply_file_mitm(mitm: &mut MitmConfig, file: FileMitm) {
+    if let Some(e) = file.enabled {
+        mitm.enabled = e;
+    }
+    if let Some(d) = file.ca_dir {
+        mitm.ca_dir = d;
     }
 }
 
@@ -570,5 +621,18 @@ action = "warn"
         assert_eq!(cfg.policy.rules.len(), 2);
         assert_eq!(cfg.policy.rules[0].r#match, "classification:shadow");
         assert_eq!(cfg.policy.rules[0].action, "block");
+    }
+
+    #[test]
+    fn mitm_defaults_and_file_override() {
+        let cfg = Config::default();
+        assert!(!cfg.mitm.enabled); // OFF by default
+        assert!(cfg.mitm.ca_dir.ends_with("ca") || !cfg.mitm.ca_dir.is_empty());
+
+        let toml = "port = 8080\n[mitm]\nenabled = true\nca_dir = \"/etc/aeryth/ca\"\n";
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert!(cfg.mitm.enabled);
+        assert_eq!(cfg.mitm.ca_dir, "/etc/aeryth/ca");
     }
 }

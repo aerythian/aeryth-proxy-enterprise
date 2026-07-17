@@ -74,3 +74,34 @@ fn mints_leaf_with_san_signed_by_ca_and_caches() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn serves_ca_cert_when_mitm_enabled() {
+    use aeryth_proxy_enterprise::{build_router, AppState};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let dir = std::env::temp_dir().join(format!("aeryth-ca-route-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = aeryth_proxy_enterprise::config::Config::default();
+    cfg.mitm.enabled = true;
+    cfg.mitm.ca_dir = dir.to_string_lossy().into_owned();
+
+    let app = build_router(AppState::from_config(&cfg).unwrap());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/_aeryth/ca.pem")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("BEGIN CERTIFICATE"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
