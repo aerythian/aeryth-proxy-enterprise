@@ -66,6 +66,7 @@ async fn header_trust_attributes_subject() {
         }),
         mode_poll_secs: 3,
         identity: IdentityConfig::default(), // order [header, ip]
+        ..Config::default()
     };
     let app = build_router(AppState::from_config(&cfg).unwrap());
     let req = Request::builder()

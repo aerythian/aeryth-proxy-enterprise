@@ -7,6 +7,54 @@ pub struct Config {
     pub ingest: Option<IngestConfig>,
     pub mode_poll_secs: u64,
     pub identity: IdentityConfig,
+    pub shadow: ShadowConfig,
+    pub connect_allowed_ports: Vec<u16>,
+}
+
+/// Shadow-AI classification config: whether the CONNECT ingress classifies
+/// tunnelled destinations at all (runtime toggle, not a Cargo feature — see
+/// the modularity doctrine), and the substring lists used to classify them.
+#[derive(Debug, Clone)]
+pub struct ShadowConfig {
+    pub enabled: bool,
+    pub approved_hosts: Vec<String>,
+    pub shadow_hosts: Vec<String>,
+}
+
+impl Default for ShadowConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            approved_hosts: [
+                "anthropic.com",
+                "openai.com",
+                "googleapis.com",
+                "generativelanguage.googleapis.com",
+                "openrouter.ai",
+                "azure.com",
+            ]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+            shadow_hosts: [
+                "chat.openai.com",
+                "chatgpt.com",
+                "claude.ai",
+                "gemini.google.com",
+                "perplexity.ai",
+                "copilot.microsoft.com",
+                "poe.com",
+                "character.ai",
+            ]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        }
+    }
+}
+
+fn default_connect_ports() -> Vec<u16> {
+    vec![443]
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +126,8 @@ impl Default for Config {
             ingest: None,
             mode_poll_secs: 3,
             identity: IdentityConfig::default(),
+            shadow: ShadowConfig::default(),
+            connect_allowed_ports: default_connect_ports(),
         }
     }
 }
@@ -126,6 +176,20 @@ struct FileConfig {
     mode_poll_secs: Option<u64>,
     #[serde(default)]
     identity: FileIdentity,
+    #[serde(default)]
+    shadow: FileShadow,
+    #[serde(default)]
+    connect_allowed_ports: Option<Vec<u16>>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FileShadow {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    approved_hosts: Option<Vec<String>>,
+    #[serde(default)]
+    shadow_hosts: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -194,6 +258,18 @@ impl Config {
             if f.identity.ldap.is_some() {
                 cfg.identity.ldap = f.identity.ldap;
             }
+            if let Some(e) = f.shadow.enabled {
+                cfg.shadow.enabled = e;
+            }
+            if let Some(a) = f.shadow.approved_hosts {
+                cfg.shadow.approved_hosts = a;
+            }
+            if let Some(s) = f.shadow.shadow_hosts {
+                cfg.shadow.shadow_hosts = s;
+            }
+            if let Some(p) = f.connect_allowed_ports {
+                cfg.connect_allowed_ports = p;
+            }
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
@@ -215,6 +291,9 @@ impl Config {
         }
         if let Some(v) = env.get("AERYTH_TRUSTED_HEADER") {
             v.clone_into(&mut cfg.identity.trusted_header);
+        }
+        if let Some(v) = env.get("AERYTH_SHADOW_ENABLED") {
+            cfg.shadow.enabled = v != "false" && v != "0";
         }
 
         // Guardrails: an unsafe upstream is fatal; an unsafe ingest URL is disabled.
@@ -344,6 +423,32 @@ cache_ttl_secs = 300
         let ldap = cfg.identity.ldap.unwrap();
         assert_eq!(ldap.attribute, "mail");
         assert_eq!(ldap.key_source, "header:x-remote-user");
+    }
+
+    #[test]
+    fn shadow_defaults_and_file_override() {
+        let cfg = Config::default();
+        assert!(cfg.shadow.enabled);
+        assert_eq!(cfg.connect_allowed_ports, vec![443]);
+        assert!(cfg
+            .shadow
+            .shadow_hosts
+            .iter()
+            .any(|h| h.contains("claude.ai")));
+
+        let toml = r#"
+port = 8080
+connect_allowed_ports = [443, 8443]
+[shadow]
+enabled = false
+approved_hosts = ["api.anthropic.com"]
+shadow_hosts = ["chat.openai.com"]
+"#;
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert!(!cfg.shadow.enabled);
+        assert_eq!(cfg.connect_allowed_ports, vec![443, 8443]);
+        assert_eq!(cfg.shadow.approved_hosts, vec!["api.anthropic.com"]);
     }
 
     #[test]

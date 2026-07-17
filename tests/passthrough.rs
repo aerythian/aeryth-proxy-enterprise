@@ -93,6 +93,7 @@ async fn end_to_end_measures_and_forwards_gzip() {
         }),
         mode_poll_secs: 3,
         identity: IdentityConfig::default(),
+        ..Config::default()
     };
     let state = AppState::from_config(&cfg).unwrap();
     let app = build_router(state);
