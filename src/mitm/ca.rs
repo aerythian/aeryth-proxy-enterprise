@@ -5,18 +5,38 @@
 //! key never leaves the host and is never logged; the CA's public
 //! certificate is safe to serve so IT can push it to the fleet.
 //!
-//! This module only covers CA load/generate (Phase A, Task 2). Per-host
-//! leaf minting is added in a later slice.
+//! This module covers CA load/generate (Phase A, Task 2) and per-host leaf
+//! minting, cached (Phase A, Task 3). No TLS termination or content capture
+//! happens here — that is Phase B.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+    KeyUsagePurpose,
 };
 
-/// Owns the private CA certificate used to sign per-host leaf certs.
+/// A minted leaf certificate: the PEM-encoded cert and its private key.
+///
+/// The private key here is per-leaf (not the CA key) — still sensitive, and
+/// callers must not log it, but its blast radius is a single host's TLS
+/// identity rather than the CA itself.
+#[derive(Clone)]
+pub struct LeafCert {
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+/// Owns the private CA certificate used to sign per-host leaf certs, and
+/// caches minted leaves so repeated requests for the same host reuse the
+/// same cert instead of re-signing.
 pub struct CaManager {
     ca_cert_pem: String,
+    ca_cert: Certificate,
+    ca_key: KeyPair,
+    leaves: Mutex<HashMap<String, LeafCert>>,
 }
 
 impl CaManager {
@@ -35,19 +55,34 @@ impl CaManager {
         let cert_path = dir.join("ca-cert.pem");
         let key_path = dir.join("ca-key.pem");
 
-        let ca_cert_pem = if cert_path.exists() && key_path.exists() {
-            std::fs::read_to_string(&cert_path)?
+        let (ca_cert_pem, ca_cert, ca_key) = if cert_path.exists() && key_path.exists() {
+            let ca_cert_pem = std::fs::read_to_string(&cert_path)?;
+            let ca_key = KeyPair::from_pem(&std::fs::read_to_string(&key_path)?)?;
+            // Reconstruct a `Certificate` usable as a signing issuer: same
+            // fixed CA parameters (subject, is_ca, key usages) re-signed
+            // with the loaded key. Its subject and public key match the
+            // persisted CA cert exactly (both derive from `ca_params()` and
+            // the same key pair), which is all `signed_by` needs from an
+            // issuer — we never serve this reconstruction, only
+            // `ca_cert_pem` (the original persisted PEM) is servable.
+            let ca_cert = ca_params()?.self_signed(&ca_key)?;
+            (ca_cert_pem, ca_cert, ca_key)
         } else {
-            let key = KeyPair::generate()?;
-            let cert = ca_params()?.self_signed(&key)?;
-            let cert_pem = cert.pem();
+            let ca_key = KeyPair::generate()?;
+            let ca_cert = ca_params()?.self_signed(&ca_key)?;
+            let ca_cert_pem = ca_cert.pem();
             std::fs::create_dir_all(dir)?;
-            std::fs::write(&cert_path, &cert_pem)?;
-            write_private_key(&key_path, &key.serialize_pem())?;
-            cert_pem
+            std::fs::write(&cert_path, &ca_cert_pem)?;
+            write_private_key(&key_path, &ca_key.serialize_pem())?;
+            (ca_cert_pem, ca_cert, ca_key)
         };
 
-        Ok(Self { ca_cert_pem })
+        Ok(Self {
+            ca_cert_pem,
+            ca_cert,
+            ca_key,
+            leaves: Mutex::new(HashMap::new()),
+        })
     }
 
     /// The CA's public certificate, PEM-encoded. Safe to serve to the fleet
@@ -56,6 +91,44 @@ impl CaManager {
     #[must_use]
     pub fn ca_cert_pem(&self) -> &str {
         &self.ca_cert_pem
+    }
+
+    /// Mints (and caches) a leaf certificate for `host`, signed by the CA,
+    /// with `SAN = host`. Cached per host so repeated calls for the same
+    /// host reuse the identical cert instead of re-signing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if leaf key generation or CA signing fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal leaf cache mutex is poisoned (i.e. a prior
+    /// holder of the lock panicked while holding it).
+    pub fn leaf_for(&self, host: &str) -> anyhow::Result<LeafCert> {
+        if let Some(existing) = self
+            .leaves
+            .lock()
+            .expect("leaf cache lock poisoned")
+            .get(host)
+        {
+            return Ok(existing.clone());
+        }
+
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::new(vec![host.to_string()])?; // SAN = host
+        params.distinguished_name.push(DnType::CommonName, host);
+        let cert = params.signed_by(&key, &self.ca_cert, &self.ca_key)?;
+        let leaf = LeafCert {
+            cert_pem: cert.pem(),
+            key_pem: key.serialize_pem(),
+        };
+
+        self.leaves
+            .lock()
+            .expect("leaf cache lock poisoned")
+            .insert(host.to_string(), leaf.clone());
+        Ok(leaf)
     }
 }
 

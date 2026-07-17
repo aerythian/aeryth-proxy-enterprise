@@ -2,4 +2,4 @@
 //! `mitm`. This slice only lays the CA foundation — no TLS termination or
 //! content capture happens here.
 pub mod ca;
-pub use ca::CaManager;
+pub use ca::{CaManager, LeafCert};
