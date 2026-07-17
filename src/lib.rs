@@ -40,6 +40,9 @@ pub use shadow::ShadowCatalog;
 pub mod policy;
 pub use policy::{Action, PolicyEngine};
 
+#[cfg(feature = "mitm")]
+pub mod mitm;
+
 pub mod server;
 pub use server::{build_router, run};
 
