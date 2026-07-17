@@ -1,0 +1,15 @@
+# Deployment config for this client (read via AERYTH_CONFIG). Overlay only —
+# never edit core to change behavior; put everything here.
+port = 8080
+upstream = "https://api.anthropic.com"
+
+# [identity]
+# order = ["header", "ip"]
+# trusted_header = "x-user-id"
+
+# [shadow]
+# enabled = true
+
+# [policy]
+# enabled = true
+# default_action = "allow"

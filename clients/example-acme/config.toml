@@ -1,0 +1,29 @@
+port = 8080
+upstream = "https://api.anthropic.com"
+
+[identity]
+order = ["header", "ldap", "ip"]
+trusted_header = "x-remote-user"
+
+[[identity.ip_rules]]
+cidr = "10.0.0.0/8"
+subject = "acme-corp-lan"
+
+[identity.ldap]
+url = "ldaps://dir.acme.example"
+base_dn = "dc=acme,dc=example"
+filter = "(uid={key})"
+attribute = "mail"
+key_source = "header:x-remote-user"
+cache_ttl_secs = 300
+
+[shadow]
+enabled = true
+
+[policy]
+enabled = true
+default_action = "allow"
+
+[[policy.rules]]
+match = "classification:shadow"
+action = "block"
