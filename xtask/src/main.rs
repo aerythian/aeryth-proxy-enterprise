@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
 
+mod core_gate;
+
 #[derive(Parser)]
 #[command(name = "xtask", about = "Aeryth fork/overlay tooling")]
 struct Cli {
@@ -25,14 +27,20 @@ enum Cmd {
     },
 }
 
-// Subcommand bodies are stubs here; Task 2/3 give each arm distinct real
-// behavior (core-gate diff, client scaffolding, client build), at which
-// point the arms naturally diverge and these lints stop firing.
+// Subcommand bodies for NewClient/BuildClient are stubs here; Task 3 gives
+// each arm distinct real behavior (client scaffolding, client build), at
+// which point the arms naturally diverge and this lint stops firing.
 #[allow(clippy::unnecessary_wraps, clippy::match_same_arms)]
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::CoreGate { .. } => Ok(()),
+        Cmd::CoreGate { base } => {
+            if core_gate::run(&base)? {
+                Ok(())
+            } else {
+                std::process::exit(1)
+            }
+        }
         Cmd::NewClient { .. } => Ok(()),
         Cmd::BuildClient { .. } => Ok(()),
     }
