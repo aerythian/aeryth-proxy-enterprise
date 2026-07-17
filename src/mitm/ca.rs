@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use rcgen::{
     BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
@@ -100,16 +100,11 @@ impl CaManager {
     /// # Errors
     ///
     /// Returns an error if leaf key generation or CA signing fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the internal leaf cache mutex is poisoned (i.e. a prior
-    /// holder of the lock panicked while holding it).
     pub fn leaf_for(&self, host: &str) -> anyhow::Result<LeafCert> {
         if let Some(existing) = self
             .leaves
             .lock()
-            .expect("leaf cache lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .get(host)
         {
             return Ok(existing.clone());
@@ -126,7 +121,7 @@ impl CaManager {
 
         self.leaves
             .lock()
-            .expect("leaf cache lock poisoned")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(host.to_string(), leaf.clone());
         Ok(leaf)
     }
@@ -147,10 +142,15 @@ fn ca_params() -> anyhow::Result<CertificateParams> {
 
 /// Persists the CA private key with owner-only permissions (0600). Never
 /// logs key material.
+///
+/// Any pre-existing file at `path` is removed first: `OpenOptions::mode`
+/// only applies to a freshly *created* file, so reopening (and truncating)
+/// an existing file with looser permissions would silently retain them.
 #[cfg(unix)]
 fn write_private_key(path: &Path, pem: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)

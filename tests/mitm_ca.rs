@@ -75,6 +75,34 @@ fn mints_leaf_with_san_signed_by_ca_and_caches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reloaded_manager_mints_leaf_that_verifies_against_original_ca() {
+    let dir = std::env::temp_dir().join(format!("aeryth-ca-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // First manager generates + persists the CA.
+    let original_ca_pem = {
+        let ca = CaManager::load_or_generate(&dir).unwrap();
+        ca.ca_cert_pem().to_string()
+    };
+    // A SECOND manager reloads (issuer is reconstructed from params+loaded key).
+    let ca = CaManager::load_or_generate(&dir).unwrap();
+    let leaf = ca.leaf_for("api.anthropic.com").unwrap();
+
+    // Parse the ORIGINAL persisted CA cert + the leaf, verify the leaf's signature
+    // against the ORIGINAL CA public key (name match is NOT enough — this checks the
+    // actual cryptographic chain a fleet client would validate).
+    let ca_der = pem_to_der(&original_ca_pem);
+    let (_, ca_cert) = x509_parser::parse_x509_certificate(&ca_der).unwrap();
+    let leaf_der = pem_to_der(&leaf.cert_pem);
+    let (_, leaf_cert) = x509_parser::parse_x509_certificate(&leaf_der).unwrap();
+    leaf_cert
+        .verify_signature(Some(ca_cert.public_key()))
+        .expect("leaf must chain to the original served CA");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn serves_ca_cert_when_mitm_enabled() {
     use aeryth_proxy_enterprise::{build_router, AppState};
