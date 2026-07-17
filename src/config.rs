@@ -15,6 +15,37 @@ pub struct Config {
     /// Default-deny CONNECT destinations that resolve to a loopback,
     /// private, link-local, unspecified, or broadcast address (anti-SSRF).
     pub connect_block_reserved: bool,
+    pub policy: PolicyConfig,
+}
+
+/// Policy/re-routing engine config: whether it evaluates requests at all
+/// (runtime toggle, not a Cargo feature — the engine is dependency-free), the
+/// action taken when no rule matches, and the ordered rule list (first match
+/// wins).
+#[derive(Debug, Clone)]
+pub struct PolicyConfig {
+    pub enabled: bool,
+    pub default_action: String,
+    pub rules: Vec<PolicyRuleCfg>,
+}
+
+/// A single policy rule: what it matches (`"classification:<status>"`,
+/// `"host:<suffix>"`, `"subject:<id>"`, or `"any"`) and the action to take
+/// (`"allow"|"warn"|"block"`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PolicyRuleCfg {
+    pub r#match: String,
+    pub action: String,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_action: "allow".into(),
+            rules: Vec::new(),
+        }
+    }
 }
 
 /// Shadow-AI classification config: whether the CONNECT ingress classifies
@@ -139,6 +170,7 @@ impl Default for Config {
             connect_allowed_ports: default_connect_ports(),
             max_connect_tunnels: default_max_connect_tunnels(),
             connect_block_reserved: true,
+            policy: PolicyConfig::default(),
         }
     }
 }
@@ -195,6 +227,18 @@ struct FileConfig {
     max_connect_tunnels: Option<usize>,
     #[serde(default)]
     connect_block_reserved: Option<bool>,
+    #[serde(default)]
+    policy: FilePolicy,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FilePolicy {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    default_action: Option<String>,
+    #[serde(default)]
+    rules: Vec<PolicyRuleCfg>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -291,6 +335,15 @@ impl Config {
             if let Some(b) = f.connect_block_reserved {
                 cfg.connect_block_reserved = b;
             }
+            if let Some(e) = f.policy.enabled {
+                cfg.policy.enabled = e;
+            }
+            if let Some(a) = f.policy.default_action {
+                cfg.policy.default_action = a;
+            }
+            if !f.policy.rules.is_empty() {
+                cfg.policy.rules = f.policy.rules;
+            }
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
@@ -315,6 +368,9 @@ impl Config {
         }
         if let Some(v) = env.get("AERYTH_SHADOW_ENABLED") {
             cfg.shadow.enabled = v != "false" && v != "0";
+        }
+        if let Some(v) = env.get("AERYTH_POLICY_ENABLED") {
+            cfg.policy.enabled = v != "false" && v != "0";
         }
 
         // Guardrails: an unsafe upstream is fatal; an unsafe ingest URL is disabled.
@@ -488,5 +544,31 @@ shadow_hosts = ["chat.openai.com"]
         std::env::remove_var("AERYTH_INGEST_SECRET");
         let cfg = result.unwrap();
         assert!(cfg.ingest.is_none());
+    }
+
+    #[test]
+    fn policy_defaults_and_file_override() {
+        let cfg = Config::default();
+        assert!(cfg.policy.enabled);
+        assert_eq!(cfg.policy.default_action, "allow");
+        assert!(cfg.policy.rules.is_empty());
+
+        let toml = r#"
+port = 8080
+[policy]
+enabled = true
+default_action = "allow"
+[[policy.rules]]
+match = "classification:shadow"
+action = "block"
+[[policy.rules]]
+match = "host:claude.ai"
+action = "warn"
+"#;
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert_eq!(cfg.policy.rules.len(), 2);
+        assert_eq!(cfg.policy.rules[0].r#match, "classification:shadow");
+        assert_eq!(cfg.policy.rules[0].action, "block");
     }
 }

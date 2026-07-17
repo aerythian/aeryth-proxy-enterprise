@@ -68,21 +68,18 @@ async fn connect_tunnels_and_records_shadow() {
     };
     let cfg = Config {
         port: 0,
-        anthropic_upstream: "https://api.anthropic.com".into(),
         ingest: Some(IngestConfig {
             base_url: format!("http://127.0.0.1:{}/v1", ing_addr.port()),
             account: "a".into(),
             key_id: "k".into(),
             secret: "s".into(),
         }),
-        mode_poll_secs: 3,
-        identity: aeryth_proxy_enterprise::config::IdentityConfig::default(),
         shadow,
         connect_allowed_ports: vec![echo_addr.port()],
-        max_connect_tunnels: 512,
         // The echo server this test tunnels to is on 127.0.0.1 (loopback);
         // the default-deny-reserved guard would otherwise refuse it.
         connect_block_reserved: false,
+        ..Config::default()
     };
     let app = build_router(AppState::from_config(&cfg).unwrap());
     let proxyl = TcpListener::bind("127.0.0.1:0").await.unwrap();
