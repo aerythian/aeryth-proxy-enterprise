@@ -57,6 +57,7 @@ async fn posts_event_to_contract_v1_path() {
         conversation_id: None,
         id: None,
         subject_id: None,
+        reroute_action: None,
     });
 
     // give the worker time to deliver

@@ -61,6 +61,7 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
             conversation_id: None,
             id: None,
             subject_id: None,
+            reroute_action: None,
         };
         let ctx = RequestCtx {
             host: host.clone(),

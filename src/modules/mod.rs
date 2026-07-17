@@ -77,6 +77,7 @@ mod tests {
             conversation_id: None,
             id: None,
             subject_id: None,
+            reroute_action: None,
         };
         let ctx = RequestCtx {
             host: "api.anthropic.com".into(),

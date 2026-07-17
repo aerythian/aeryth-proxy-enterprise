@@ -114,6 +114,7 @@ async fn try_handle(
                 conversation_id: None,
                 id: None,
                 subject_id: None,
+                reroute_action: None,
             };
             st.registry.on_measure(&mut ev, &ctx);
             tracing::info!(

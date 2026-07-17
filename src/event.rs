@@ -36,6 +36,8 @@ pub struct UsageEvent {
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reroute_action: Option<String>,
 }
 
 #[cfg(test)]
@@ -59,6 +61,7 @@ mod tests {
             conversation_id: None,
             id: None,
             subject_id: None,
+            reroute_action: None,
         };
         let j = serde_json::to_value(&ev).unwrap();
         assert_eq!(j["toolStatus"], "approved");
@@ -66,5 +69,32 @@ mod tests {
         assert_eq!(j["cacheRead"], 1100);
         assert!(j.get("conversationId").is_none());
         assert!(j.get("subjectId").is_none());
+        assert!(j.get("rerouteAction").is_none());
+    }
+
+    #[test]
+    fn serializes_reroute_action() {
+        let mut ev = super::UsageEvent {
+            ts: 1,
+            host: "h".into(),
+            tool_status: super::ToolStatus::Shadow,
+            provider: None,
+            model: None,
+            tokens_in: None,
+            tokens_out: None,
+            cache_creation: None,
+            cache_read: None,
+            latency_ms: None,
+            app_source: None,
+            conversation_id: None,
+            id: None,
+            subject_id: None,
+            reroute_action: Some("block".into()),
+        };
+        let j = serde_json::to_value(&ev).unwrap();
+        assert_eq!(j["rerouteAction"], "block");
+        ev.reroute_action = None;
+        let j = serde_json::to_value(&ev).unwrap();
+        assert!(j.get("rerouteAction").is_none());
     }
 }
