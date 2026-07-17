@@ -34,45 +34,13 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
         return (StatusCode::FORBIDDEN, "port not allowed").into_response();
     }
 
-    // Shadow observation — metadata only, fire-and-forget, never blocks the tunnel.
-    if state.shadow.enabled() {
-        let status = state.shadow.classify(&host);
-        let app_source = req
-            .headers()
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .map(String::from);
-        let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
-            source_ip: peer,
-            headers: req.headers().clone(),
-        });
-        let mut ev = UsageEvent {
-            ts: super::now_ms(),
-            host: host.clone(),
-            tool_status: status,
-            provider: None,
-            model: None,
-            tokens_in: None,
-            tokens_out: None,
-            cache_creation: None,
-            cache_read: None,
-            latency_ms: None,
-            app_source: None,
-            conversation_id: None,
-            id: None,
-            subject_id: None,
-            reroute_action: None,
-        };
-        let ctx = RequestCtx {
-            host: host.clone(),
-            app_source,
-            subject_id,
-        };
-        state.registry.on_measure(&mut ev, &ctx);
-        tracing::info!(host = %host, port, status = ?status, "shadow");
-        if let Some(ing) = &state.ingest {
-            ing.send(ev);
-        }
+    // Classify, resolve identity, decide policy, and audit (shadow
+    // observation and/or a block record) — metadata only, fire-and-forget,
+    // never blocks the tunnel.
+    let action = observe_and_decide(&state, &host, port, peer, &req);
+    if action == crate::policy::Action::Block {
+        tracing::info!(host = %host, port, "policy block — CONNECT refused");
+        return (StatusCode::FORBIDDEN, "blocked by policy").into_response();
     }
 
     // Anti-DoS: bound the number of simultaneously-open tunnels. Acquired
@@ -112,6 +80,88 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
             Result<bytes::Bytes, std::io::Error>,
         >()))
         .expect("valid 200")
+}
+
+/// Classifies the destination, resolves the requesting subject, evaluates
+/// policy, and audits the outcome — metadata only, fire-and-forget, never on
+/// the tunnel's hot path. Classification + identity are computed regardless
+/// of whether shadow observation is on, since a `block` rule on host/subject
+/// must still apply even with shadow disabled (classification is then
+/// `Unknown`, never fabricated as `Approved`/`Shadow`). When shadow is off, a
+/// `block` is still audited (minimal event) so it is never silent; `warn`/
+/// `allow` with shadow off are not recorded (unchanged from before policy).
+fn observe_and_decide(
+    state: &AppState,
+    host: &str,
+    port: u16,
+    peer: Option<IpAddr>,
+    req: &Request,
+) -> crate::policy::Action {
+    let status = if state.shadow.enabled() {
+        state.shadow.classify(host)
+    } else {
+        crate::event::ToolStatus::Unknown
+    };
+    let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
+        source_ip: peer,
+        headers: req.headers().clone(),
+    });
+    let action = state.policy.evaluate(&crate::policy::PolicyCtx {
+        host,
+        classification: status,
+        subject: subject_id.as_deref(),
+    });
+
+    if state.shadow.enabled() {
+        let app_source = req
+            .headers()
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        emit_event(state, host, status, action, app_source, subject_id.clone());
+        tracing::info!(host = %host, port, status = ?status, "shadow");
+    } else if action == crate::policy::Action::Block {
+        emit_event(state, host, status, action, None, subject_id);
+    }
+    action
+}
+
+/// Builds and sends a metadata-only `UsageEvent` for a CONNECT observation
+/// (shadow observation) or a policy block audit. Never carries tokens/content.
+fn emit_event(
+    state: &AppState,
+    host: &str,
+    status: crate::event::ToolStatus,
+    action: crate::policy::Action,
+    app_source: Option<String>,
+    subject_id: Option<String>,
+) {
+    let mut ev = UsageEvent {
+        ts: super::now_ms(),
+        host: host.to_string(),
+        tool_status: status,
+        provider: None,
+        model: None,
+        tokens_in: None,
+        tokens_out: None,
+        cache_creation: None,
+        cache_read: None,
+        latency_ms: None,
+        app_source: None,
+        conversation_id: None,
+        id: None,
+        subject_id: None,
+        reroute_action: Some(action.as_str().to_string()),
+    };
+    let ctx = RequestCtx {
+        host: host.to_string(),
+        app_source,
+        subject_id,
+    };
+    state.registry.on_measure(&mut ev, &ctx);
+    if let Some(ing) = &state.ingest {
+        ing.send(ev);
+    }
 }
 
 /// Extracts (host, port) from a CONNECT request's authority-form target.

@@ -62,6 +62,7 @@ pub struct AppState {
     /// Default-deny CONNECT destinations that resolve to a reserved
     /// (loopback/private/link-local/unspecified/broadcast) address.
     pub connect_block_reserved: bool,
+    pub policy: crate::policy::PolicyEngine,
 }
 
 impl AppState {
@@ -95,6 +96,7 @@ impl AppState {
         let registry = Registry::from_config(cfg);
         let identity = crate::identity::chain::IdentityChain::from_config(cfg);
         let shadow = crate::shadow::ShadowCatalog::from_config(cfg);
+        let policy = crate::policy::PolicyEngine::from_config(cfg);
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,
@@ -108,6 +110,7 @@ impl AppState {
                 cfg.max_connect_tunnels,
             )),
             connect_block_reserved: cfg.connect_block_reserved,
+            policy,
         }))
     }
 }

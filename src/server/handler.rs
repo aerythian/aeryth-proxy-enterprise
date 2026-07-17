@@ -1,7 +1,7 @@
 use crate::{error::ProxyError, event::UsageEvent, forward, modules::RequestCtx, tee, AppState};
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, Method};
+use axum::http::{header, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
 use std::time::Instant;
@@ -45,16 +45,7 @@ async fn try_handle(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let app_source = in_headers
-        .get("x-app-source")
-        .and_then(|v| v.to_str().ok())
-        .map(String::from)
-        .or_else(|| {
-            in_headers
-                .get(header::USER_AGENT)
-                .and_then(|v| v.to_str().ok())
-                .map(String::from)
-        });
+    let app_source = extract_app_source(&in_headers);
     // Route first; never blind-forward. Identity resolution (which may
     // trigger an LDAP background fill on a cache miss) only runs below, for
     // requests that will actually be forwarded — unroutable 404s must not
@@ -72,6 +63,27 @@ async fn try_handle(
     let tool_status = provider.tool_status();
     let provider_id = provider.id().to_string();
     let parser = provider.new_parser();
+
+    // Policy decision — in-memory, synchronous, no network I/O. A `block`
+    // is an explicit, operator-configured refusal (403) audited via a
+    // metadata-only event; it is never conflated with a fail-open error path.
+    let action = state.policy.evaluate(&crate::policy::PolicyCtx {
+        host: &upstream_host,
+        classification: tool_status,
+        subject: subject_id.as_deref(),
+    });
+    if action == crate::policy::Action::Block {
+        emit_block_event(
+            &state,
+            &upstream_host,
+            tool_status,
+            &provider_id,
+            app_source.as_deref(),
+            subject_id.as_deref(),
+        );
+        tracing::info!(host = %upstream_host, "policy block — relay refused");
+        return Ok((StatusCode::FORBIDDEN, "blocked by policy").into_response());
+    }
 
     // Buffer the request body (bounded).
     let body_bytes = axum::body::to_bytes(req.into_body(), BODY_CAP)
@@ -114,7 +126,7 @@ async fn try_handle(
                 conversation_id: None,
                 id: None,
                 subject_id: None,
-                reroute_action: None,
+                reroute_action: (action == crate::policy::Action::Warn).then(|| "warn".to_string()),
             };
             st.registry.on_measure(&mut ev, &ctx);
             tracing::info!(
@@ -139,6 +151,60 @@ async fn try_handle(
     Ok(builder
         .body(Body::from_stream(teed))
         .expect("valid response"))
+}
+
+/// Audits a policy block on the relay path: a metadata-only `UsageEvent`
+/// (host, classification, `rerouteAction=block`) — never tokens/content —
+/// fire-and-forget, before the 403 is returned.
+fn emit_block_event(
+    state: &AppState,
+    upstream_host: &str,
+    tool_status: crate::event::ToolStatus,
+    provider_id: &str,
+    app_source: Option<&str>,
+    subject_id: Option<&str>,
+) {
+    let mut ev = UsageEvent {
+        ts: super::now_ms(),
+        host: upstream_host.to_string(),
+        tool_status,
+        provider: Some(provider_id.to_string()),
+        model: None,
+        tokens_in: None,
+        tokens_out: None,
+        cache_creation: None,
+        cache_read: None,
+        latency_ms: None,
+        app_source: None,
+        conversation_id: None,
+        id: None,
+        subject_id: None,
+        reroute_action: Some("block".into()),
+    };
+    let ctx = RequestCtx {
+        host: upstream_host.to_string(),
+        app_source: app_source.map(String::from),
+        subject_id: subject_id.map(String::from),
+    };
+    state.registry.on_measure(&mut ev, &ctx);
+    if let Some(ing) = &state.ingest {
+        ing.send(ev);
+    }
+}
+
+/// Picks the client-declared app source (`x-app-source`), falling back to
+/// `User-Agent`. Used to attribute usage without trusting either as identity.
+fn extract_app_source(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-app-source")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from)
+        .or_else(|| {
+            headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .map(String::from)
+        })
 }
 
 fn url_host(base: &str) -> String {
