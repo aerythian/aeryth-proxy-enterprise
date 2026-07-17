@@ -1,7 +1,7 @@
 use crate::{error::ProxyError, event::UsageEvent, forward, modules::RequestCtx, tee, AppState};
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header;
+use axum::http::{header, Method};
 use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,11 +12,17 @@ const BODY_CAP: usize = 8 * 1024 * 1024;
 /// forward upstream -> stream the response back to the client while
 /// measuring usage on the side. Never blocks the hot path on measurement or
 /// ingestion; any orchestration error maps to a fail-open HTTP response.
+///
+/// `CONNECT` requests (forward-proxy tunnelling) branch off immediately to
+/// `super::connect::handle_connect` — they never enter the relay flow below.
 pub async fn handle(
     state: Arc<AppState>,
     peer: Option<std::net::IpAddr>,
     req: Request,
 ) -> Response {
+    if req.method() == Method::CONNECT {
+        return super::connect::handle_connect(state, peer, req).await;
+    }
     match try_handle(state, peer, req).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
@@ -94,7 +100,7 @@ async fn try_handle(
     let on_ready = move |usage: Option<crate::usage::Usage>| {
         if let Some(u) = usage {
             let mut ev = UsageEvent {
-                ts: now_ms(),
+                ts: super::now_ms(),
                 host: upstream_host,
                 tool_status,
                 provider: Some(provider_id),
@@ -141,11 +147,4 @@ fn url_host(base: &str) -> String {
         .next()
         .unwrap_or("")
         .to_string()
-}
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

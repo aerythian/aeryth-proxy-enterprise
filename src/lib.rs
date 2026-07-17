@@ -50,6 +50,18 @@ pub struct AppState {
     pub mode: ModeController,
     pub registry: Registry,
     pub identity: crate::identity::chain::IdentityChain,
+    pub shadow: crate::shadow::ShadowCatalog,
+    pub connect_allowed_ports: Vec<u16>,
+}
+
+impl AppState {
+    /// Anti open-relay guardrail: `CONNECT` may only tunnel to ports in the
+    /// configured allowlist (default `[443]`); everything else is refused
+    /// with a `403` before any bytes are tunnelled.
+    #[must_use]
+    pub fn config_ports_allow(&self, port: u16) -> bool {
+        self.connect_allowed_ports.contains(&port)
+    }
 }
 
 impl AppState {
@@ -72,6 +84,7 @@ impl AppState {
         let mode = ModeController::spawn(cfg, http.clone());
         let registry = Registry::from_config(cfg);
         let identity = crate::identity::chain::IdentityChain::from_config(cfg);
+        let shadow = crate::shadow::ShadowCatalog::from_config(cfg);
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,
@@ -79,6 +92,8 @@ impl AppState {
             mode,
             registry,
             identity,
+            shadow,
+            connect_allowed_ports: cfg.connect_allowed_ports.clone(),
         }))
     }
 }

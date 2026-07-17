@@ -5,7 +5,18 @@ use axum::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+pub mod connect;
 pub mod handler;
+
+/// Millis since the Unix epoch, saturating on clock error or overflow.
+/// Shared by the relay path (`handler`) and the CONNECT path (`connect`) so
+/// timestamp derivation isn't duplicated.
+pub(crate) fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 /// Every request, any path, goes through the handler (fallback route) —
 /// routing to a known provider (or 404) happens inside the handler itself.
