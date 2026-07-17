@@ -214,6 +214,72 @@ connect_allowed_ports = [443]  # anti open-relay; empty = deny all CONNECTs
   to `false` or `0` to disable shadow classification/observation
   entirely; any other value (or unset) leaves it enabled.
 
+## Policy / re-routing
+
+On top of classification and measurement, this crate carries a deterministic
+**policy engine**: it evaluates each request — by destination
+`classification` (`approved`/`shadow`/`unknown`), `host` (suffix match), or
+`subject` — to an action: `allow | warn | block`. It runs synchronously,
+in-memory, on **both** ingress paths:
+
+- **CONNECT** (forward-proxy) — a `block` refuses the tunnel with a `403`
+  before any bytes are relayed.
+- **Relay** (base-URL) — a `block` refuses the forward with a `403` before
+  the request reaches the upstream provider.
+
+`warn` records the decision (`rerouteAction = "warn"` on the usage event)
+and lets the request proceed unchanged; `allow` is a no-op. Either way the
+decision is evaluated before any network call on that path — policy
+evaluation never adds I/O to the hot path.
+
+### Block is not fail-open
+
+`block` is an explicit, operator-configured decision, not an error path.
+It is the *opposite* of fail-open: everywhere else in this proxy, a
+component error (upstream unreachable, ingestion down, an identity
+resolver failing) still relays the request — errors never become a policy
+block. A `block` only ever happens because a rule (or the configured
+default action) said so. With the engine disabled, or enabled with no
+matching rule and the default `allow`, traffic is entirely unaffected.
+
+### Configuration
+
+```toml
+[policy]
+enabled = true          # runtime toggle; default true
+default_action = "allow" # "allow" | "warn" | "block"; used when no rule matches
+
+[[policy.rules]]
+match = "classification:shadow"
+action = "block"
+
+[[policy.rules]]
+match = "host:claude.ai"
+action = "warn"
+
+[[policy.rules]]
+match = "subject:contractor-42"
+action = "block"
+```
+
+- `match` is one of `"classification:approved|shadow|unknown"`,
+  `"host:<suffix>"` (matches the host itself or any subdomain of it),
+  `"subject:<id>"` (the resolved identity subject), or `"any"`.
+- Rules are evaluated in order and the **first matching rule wins**; if
+  none match, `default_action` applies.
+- `AERYTH_POLICY_ENABLED` (env var) overrides `[policy].enabled` — set it
+  to `false` or `0` to disable the engine entirely (falls back to
+  `allow` for every request); any other value (or unset) leaves it
+  enabled.
+- A block on either path emits a metadata-only audit event (`host`,
+  `classification`, `rerouteAction = "block"`) fire-and-forget to the same
+  ingestion pipeline — never content, never tokens.
+- **Runtime toggle, not a Cargo feature.** Like shadow classification, the
+  policy engine has no heavy/optional dependencies, so it's a config
+  toggle (`[policy].enabled`), not a build-time feature.
+- `redirect` (rewriting the upstream/account for a request) is a planned
+  future action, not implemented in this slice.
+
 ## Ingestion contract v1
 
 - `POST /v1/w/{account}/{key}/events` with `Authorization: Bearer <secret>`
