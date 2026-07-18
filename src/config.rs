@@ -165,6 +165,7 @@ pub struct IdentityConfig {
     /// CIDR -> subject mappings; parsed into `IpNet` at chain-build time.
     pub ip_rules: Vec<IpRule>,
     pub ldap: Option<LdapConfig>,
+    pub kerberos: Option<KerberosConfig>,
 }
 
 /// A single CIDR-to-subject mapping for the IP/subnet resolver.
@@ -195,6 +196,18 @@ fn default_ldap_cache_ttl_secs() -> u64 {
     300
 }
 
+/// Kerberos/SPNEGO acceptor config for the (feature-gated) Kerberos resolver.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct KerberosConfig {
+    /// Service principal, e.g. `"HTTP/proxy.corp.example@CORP.EXAMPLE"`;
+    /// `None` => the acceptor uses the default identity from the keytab.
+    #[serde(default)]
+    pub spn: Option<String>,
+    /// Path to the service keytab; `None` => system default (`KRB5_KTNAME`).
+    #[serde(default)]
+    pub keytab: Option<String>,
+}
+
 impl Default for IdentityConfig {
     fn default() -> Self {
         Self {
@@ -202,6 +215,7 @@ impl Default for IdentityConfig {
             trusted_header: "x-user-id".to_string(),
             ip_rules: Vec::new(),
             ldap: None,
+            kerberos: None,
         }
     }
 }
@@ -331,6 +345,8 @@ struct FileIdentity {
     ip_rules: Vec<IpRule>,
     #[serde(default)]
     ldap: Option<LdapConfig>,
+    #[serde(default)]
+    kerberos: Option<KerberosConfig>,
 }
 
 impl Config {
@@ -386,6 +402,9 @@ impl Config {
             }
             if f.identity.ldap.is_some() {
                 cfg.identity.ldap = f.identity.ldap;
+            }
+            if f.identity.kerberos.is_some() {
+                cfg.identity.kerberos = f.identity.kerberos;
             }
             if let Some(e) = f.shadow.enabled {
                 cfg.shadow.enabled = e;
@@ -606,6 +625,30 @@ cache_ttl_secs = 300
         let ldap = cfg.identity.ldap.unwrap();
         assert_eq!(ldap.attribute, "mail");
         assert_eq!(ldap.key_source, "header:x-remote-user");
+    }
+
+    #[test]
+    fn identity_kerberos_config_parses() {
+        let toml = r#"
+port = 8080
+[identity]
+order = ["kerberos", "header"]
+[identity.kerberos]
+spn = "HTTP/proxy.corp.example@CORP.EXAMPLE"
+keytab = "/etc/aeryth/proxy.keytab"
+"#;
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        let k = cfg.identity.kerberos.unwrap();
+        assert_eq!(
+            k.spn.as_deref(),
+            Some("HTTP/proxy.corp.example@CORP.EXAMPLE")
+        );
+        assert_eq!(k.keytab.as_deref(), Some("/etc/aeryth/proxy.keytab"));
+        assert_eq!(
+            cfg.identity.order,
+            vec!["kerberos".to_string(), "header".to_string()]
+        );
     }
 
     #[test]
