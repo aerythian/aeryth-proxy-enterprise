@@ -43,6 +43,35 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
         return (StatusCode::FORBIDDEN, "blocked by policy").into_response();
     }
 
+    // MITM branch (Phase B, feature `mitm`): when the triple-gate holds for
+    // this destination, terminate TLS with the per-host leaf and serve the
+    // decrypted stream through the relay handler (real token measurement)
+    // instead of blind-tunnelling. Any gate failure — feature absent, CA
+    // unset, mode != full, not-approved, wrong port — falls through to the
+    // existing blind tunnel below untouched.
+    #[cfg(feature = "mitm")]
+    if crate::mitm::session::should_mitm(&state, &host, port) {
+        let Ok(permit) = state.tunnel_permits.clone().try_acquire_owned() else {
+            return (StatusCode::SERVICE_UNAVAILABLE, "tunnel capacity reached").into_response();
+        };
+        let st = state.clone();
+        let h = host.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            match hyper::upgrade::on(req).await {
+                Ok(up) => {
+                    if let Err(e) =
+                        crate::mitm::session::serve(st, &h, peer, TokioIo::new(up)).await
+                    {
+                        tracing::warn!(error = %e, "MITM session closed with error");
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "CONNECT upgrade failed (mitm)"),
+            }
+        });
+        return connect_200();
+    }
+
     // Anti-DoS: bound the number of simultaneously-open tunnels. Acquired
     // after the port gate, shadow observation, and policy evaluation (a
     // `block` short-circuits above, before a permit is ever taken) so a
@@ -67,14 +96,23 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
             Err(e) => tracing::warn!(error = %e, "CONNECT upgrade failed"),
         }
     });
-    // RFC 7231 forbids a Content-Length (or Transfer-Encoding) header on a
-    // 2xx response to CONNECT; hyper's h1 encoder enforces this and aborts
-    // the connection (dropping the pending upgrade) if one is present.
-    // `Body::empty()` reports an *exact* zero-length size hint, and axum's
-    // router unconditionally back-fills a `content-length` header from that
-    // hint on every top-level response — so an empty-stream body (unknown,
-    // not exact, size hint) is used instead to keep the response header-free
-    // and let the upgrade complete.
+    connect_200()
+}
+
+/// Header-free `200 OK`, shared by the blind-tunnel and MITM CONNECT paths.
+///
+/// RFC 7231 forbids a Content-Length (or Transfer-Encoding) header on a 2xx
+/// response to CONNECT; hyper's h1 encoder enforces this and aborts the
+/// connection (dropping the pending upgrade) if one is present. `Body::empty()`
+/// reports an *exact* zero-length size hint, and axum's router unconditionally
+/// back-fills a `content-length` header from that hint on every top-level
+/// response — so an empty-stream body (unknown, not exact, size hint) is used
+/// instead to keep the response header-free and let the upgrade complete.
+///
+/// # Panics
+/// Panics only if building the (fixed, bodyless) `200 OK` response fails,
+/// which cannot happen for a well-formed status + empty body.
+fn connect_200() -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .body(Body::from_stream(futures::stream::empty::<

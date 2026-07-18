@@ -23,6 +23,23 @@ pub async fn handle(
     if req.method() == Method::CONNECT {
         return super::connect::handle_connect(state, peer, req).await;
     }
+    respond(state, peer, req).await
+}
+
+/// The relay path proper (route -> forward -> tee -> ingest), without the
+/// `CONNECT` dispatch above. Split out so the MITM terminate-and-serve path
+/// (`mitm::session::serve`, which runs *inside* a CONNECT tunnel's spawned
+/// task) can call straight into the relay logic instead of back through
+/// `handle`: routing through `handle` would let this function's return type
+/// depend on `handle_connect`'s, which depends right back on this task's own
+/// future — a self-referential opaque-type cycle `tokio::spawn`'s `Send`
+/// bound can't resolve. The decrypted stream a MITM session serves is plain
+/// HTTP for the terminated host; it never carries a `CONNECT` request.
+pub(crate) async fn respond(
+    state: Arc<AppState>,
+    peer: Option<std::net::IpAddr>,
+    req: Request,
+) -> Response {
     match try_handle(state, peer, req).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
