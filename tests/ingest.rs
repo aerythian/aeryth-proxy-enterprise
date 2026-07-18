@@ -58,6 +58,7 @@ async fn posts_event_to_contract_v1_path() {
         id: None,
         subject_id: None,
         reroute_action: None,
+        is_sensitive: None,
     });
 
     // give the worker time to deliver

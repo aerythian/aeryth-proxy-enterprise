@@ -191,6 +191,7 @@ fn emit_event(
         id: None,
         subject_id: None,
         reroute_action: Some(action.as_str().to_string()),
+        is_sensitive: None,
     };
     let ctx = RequestCtx {
         host: host.to_string(),

@@ -38,6 +38,8 @@ pub struct UsageEvent {
     pub subject_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reroute_action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_sensitive: Option<bool>,
 }
 
 #[cfg(test)]
@@ -62,6 +64,7 @@ mod tests {
             id: None,
             subject_id: None,
             reroute_action: None,
+            is_sensitive: None,
         };
         let j = serde_json::to_value(&ev).unwrap();
         assert_eq!(j["toolStatus"], "approved");
@@ -70,6 +73,34 @@ mod tests {
         assert!(j.get("conversationId").is_none());
         assert!(j.get("subjectId").is_none());
         assert!(j.get("rerouteAction").is_none());
+        assert!(j.get("isSensitive").is_none());
+    }
+
+    #[test]
+    fn serializes_is_sensitive_when_present() {
+        let mut ev = super::UsageEvent {
+            ts: 1,
+            host: "h".into(),
+            tool_status: super::ToolStatus::Approved,
+            provider: None,
+            model: None,
+            tokens_in: None,
+            tokens_out: None,
+            cache_creation: None,
+            cache_read: None,
+            latency_ms: None,
+            app_source: None,
+            conversation_id: None,
+            id: None,
+            subject_id: None,
+            reroute_action: None,
+            is_sensitive: Some(true),
+        };
+        let j = serde_json::to_value(&ev).unwrap();
+        assert_eq!(j["isSensitive"], true);
+        ev.is_sensitive = None;
+        let j = serde_json::to_value(&ev).unwrap();
+        assert!(j.get("isSensitive").is_none());
     }
 
     #[test]
@@ -90,6 +121,7 @@ mod tests {
             id: None,
             subject_id: None,
             reroute_action: Some("block".into()),
+            is_sensitive: None,
         };
         let j = serde_json::to_value(&ev).unwrap();
         assert_eq!(j["rerouteAction"], "block");

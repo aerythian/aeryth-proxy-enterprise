@@ -78,6 +78,7 @@ mod tests {
             id: None,
             subject_id: None,
             reroute_action: None,
+            is_sensitive: None,
         };
         let ctx = RequestCtx {
             host: "api.anthropic.com".into(),

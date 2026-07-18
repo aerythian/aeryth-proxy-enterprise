@@ -147,6 +147,7 @@ async fn try_handle(
                 id: None,
                 subject_id: None,
                 reroute_action: (action == crate::policy::Action::Warn).then(|| "warn".to_string()),
+                is_sensitive: None,
             };
             st.registry.on_measure(&mut ev, &ctx);
             tracing::info!(
@@ -200,6 +201,7 @@ fn emit_block_event(
         id: None,
         subject_id: None,
         reroute_action: Some("block".into()),
+        is_sensitive: None,
     };
     let ctx = RequestCtx {
         host: upstream_host.to_string(),
