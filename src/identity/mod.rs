@@ -2,6 +2,7 @@ pub mod cache;
 pub mod chain;
 pub mod header;
 pub mod ip;
+pub mod kerberos;
 pub mod ldap;
 
 /// What a resolver may look at to attribute a request.
