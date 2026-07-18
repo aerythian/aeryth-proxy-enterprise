@@ -32,6 +32,15 @@ impl IdentityChain {
                         );
                     }
                 }
+                "kerberos" => {
+                    if let Some(k) = build_kerberos(id) {
+                        resolvers.push(k);
+                    } else {
+                        tracing::warn!(
+                            "identity order lists 'kerberos' but no [identity.kerberos] config / id-kerberos feature; skipping"
+                        );
+                    }
+                }
                 other => {
                     tracing::warn!(resolver = %other, "unknown identity resolver in order; skipping");
                 }
@@ -60,6 +69,26 @@ fn build_ldap(id: &crate::config::IdentityConfig) -> Option<Box<dyn IdentityReso
         let _ = (cache, key_source); // configured but the feature isn't compiled in
         tracing::warn!(
             "[identity.ldap] configured but binary built without the id-ldap feature; LDAP disabled"
+        );
+        None
+    }
+}
+
+fn build_kerberos(id: &crate::config::IdentityConfig) -> Option<Box<dyn IdentityResolver>> {
+    let cfg = id.kerberos.as_ref()?;
+    #[cfg(feature = "id-kerberos")]
+    {
+        let acceptor = Arc::new(super::kerberos::Krb5Acceptor {
+            spn: cfg.spn.clone(),
+            keytab: cfg.keytab.clone(),
+        });
+        Some(Box::new(super::kerberos::KerberosResolver::new(acceptor)))
+    }
+    #[cfg(not(feature = "id-kerberos"))]
+    {
+        let _ = cfg; // configured but the feature isn't compiled in
+        tracing::warn!(
+            "[identity.kerberos] configured but binary built without the id-kerberos feature; Kerberos disabled"
         );
         None
     }
@@ -118,5 +147,31 @@ mod tests {
             headers: HeaderMap::new(),
         });
         assert_eq!(got, None);
+    }
+
+    /// Runs in BOTH feature configs. Without `id-kerberos`, `build_kerberos`
+    /// warns+skips (no KDC needed) -> chain has only `header` -> resolves
+    /// `bob`. WITH `id-kerberos` (`--all-features`), `build_kerberos` builds a
+    /// real `Krb5Acceptor` -- constructing it does no I/O -- and since this
+    /// request carries no `Proxy-Authorization`, the kerberos resolver itself
+    /// returns `None` and the chain falls through to `header` -> still `bob`.
+    #[test]
+    fn kerberos_in_order_without_feature_skips_gracefully() {
+        let mut cfg = Config::default();
+        cfg.identity.order = vec!["kerberos".into(), "header".into()];
+        cfg.identity.kerberos = Some(crate::config::KerberosConfig {
+            spn: None,
+            keytab: None,
+        });
+        let chain = IdentityChain::from_config(&cfg);
+        // header still resolves (kerberos skipped without the feature, or a
+        // no-op without a Proxy-Authorization header with the feature on)
+        let mut h = HeaderMap::new();
+        h.insert("x-user-id", "bob".parse().unwrap());
+        let got = chain.resolve(&IdentityInput {
+            source_ip: None,
+            headers: h,
+        });
+        assert_eq!(got.as_deref(), Some("bob"));
     }
 }
