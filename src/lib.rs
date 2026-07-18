@@ -40,6 +40,9 @@ pub use shadow::ShadowCatalog;
 pub mod policy;
 pub use policy::{Action, PolicyEngine};
 
+pub mod dlp;
+pub use dlp::{DlpScanner, DlpVerdict};
+
 #[cfg(feature = "mitm")]
 pub mod mitm;
 
