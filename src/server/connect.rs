@@ -63,10 +63,10 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
                     if let Err(e) =
                         crate::mitm::session::serve(st, &h, peer, TokioIo::new(up)).await
                     {
-                        tracing::warn!(error = %e, "MITM session closed with error");
+                        tracing::warn!(host = %h, error = %e, "MITM session closed with error");
                     }
                 }
-                Err(e) => tracing::warn!(error = %e, "CONNECT upgrade failed (mitm)"),
+                Err(e) => tracing::warn!(host = %h, error = %e, "CONNECT upgrade failed (mitm)"),
             }
         });
         return connect_200();

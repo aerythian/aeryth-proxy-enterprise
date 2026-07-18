@@ -211,3 +211,143 @@ async fn mitm_connect_measures_tokens_end_to_end() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Negative counterpart to `mitm_connect_measures_tokens_end_to_end`: proves
+/// that even with mitm enabled and mode=full, a CONNECT to a shadow (not
+/// approved / not catalog-routable) host is still BLIND-TUNNELLED, never
+/// TLS-terminated. The "upstream" here is a raw TCP echo server (no TLS at
+/// all) — if the proxy ever mistakenly tried to terminate TLS on this
+/// CONNECT, it would read our raw bytes as a (garbage) `ClientHello` and the
+/// handshake would stall until the FIX-3 timeout and then error out, so the
+/// echo would never come back unchanged. Only a blind tunnel passes raw
+/// bytes straight through.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn mitm_gate_blind_tunnels_shadow_host_under_mode_full() {
+    use aeryth_proxy_enterprise::config::{Config, IngestConfig, ShadowConfig};
+    use aeryth_proxy_enterprise::{build_router, AppState};
+    use axum::{
+        extract::Path,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::net::SocketAddr;
+
+    // Raw (non-TLS) echo "destination".
+    let echol = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echol.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut sock, _) = echol.accept().await.unwrap();
+        let mut buf = [0u8; 9];
+        sock.read_exact(&mut buf).await.unwrap();
+        sock.write_all(&buf).await.unwrap();
+        sock.flush().await.unwrap();
+    });
+
+    // fake ingest: mode=full, so ca-set + mode=full both hold and the only
+    // thing keeping this CONNECT blind-tunnelled is the shadow-classification
+    // / catalog-routability side of the gate.
+    let ing = Router::new()
+        .route(
+            "/v1/w/:a/:k/events",
+            post(
+                |Path(_): Path<(String, String)>, Json(_): Json<serde_json::Value>| async {
+                    axum::http::StatusCode::ACCEPTED
+                },
+            ),
+        )
+        .route(
+            "/v1/w/:a/mode",
+            get(|Path(_): Path<String>| async { Json(serde_json::json!({"mode":"full"})) }),
+        );
+    let ingl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ing_addr = ingl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(ingl, ing).await.unwrap();
+    });
+
+    let dir = std::env::temp_dir().join(format!("aeryth-mitm-negative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = Config {
+        mode_poll_secs: 1,
+        ingest: Some(IngestConfig {
+            base_url: format!("http://127.0.0.1:{}/v1", ing_addr.port()),
+            account: "a".into(),
+            key_id: "k".into(),
+            secret: "s".into(),
+        }),
+        mitm: aeryth_proxy_enterprise::config::MitmConfig {
+            enabled: true,
+            ca_dir: dir.to_string_lossy().into_owned(),
+        },
+        // Classify 127.0.0.1 as shadow (and leave the default approved_hosts,
+        // which do NOT include it) so `classify()` reports `Shadow`, not
+        // `Approved` — and it's also not a host the Catalog can route
+        // (Anthropic-only today), so both the classify and routability
+        // conditions of the gate independently keep this blind-tunnelled.
+        shadow: ShadowConfig {
+            shadow_hosts: vec!["127.0.0.1".to_string()],
+            ..ShadowConfig::default()
+        },
+        connect_allowed_ports: vec![443, echo_addr.port()],
+        // 127.0.0.1 is the test's own target, not an SSRF attempt — disable
+        // the reserved-address guard so it doesn't mask what this test checks.
+        connect_block_reserved: false,
+        ..Config::default()
+    };
+
+    let state = AppState::from_config(&cfg).unwrap();
+    let app = build_router(state.clone());
+    let proxyl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxyl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            proxyl,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // wait for the mode poll to report full (so the ca+mode part of the gate
+    // is armed and the shadow/routability check is what's actually on trial)
+    for _ in 0..60 {
+        if state.mode.current() == aeryth_proxy_enterprise::mode::Mode::Full {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        state.mode.current(),
+        aeryth_proxy_enterprise::mode::Mode::Full
+    );
+    assert!(
+        state.ca.is_some(),
+        "mitm must be armed for this to be a meaningful negative test"
+    );
+
+    let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+    tcp.write_all(
+        format!(
+            "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            echo_addr.port(),
+            echo_addr.port()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut head = [0u8; 64];
+    let n = tcp.read(&mut head).await.unwrap();
+    assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
+
+    // RAW (non-TLS) bytes over the tunnel — a blind tunnel passes these
+    // straight through unmodified; a terminated path would instead try (and
+    // fail) to read this as a TLS ClientHello.
+    tcp.write_all(b"hello-raw").await.unwrap();
+    let mut back = [0u8; 9];
+    tcp.read_exact(&mut back).await.unwrap();
+    assert_eq!(&back, b"hello-raw");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
