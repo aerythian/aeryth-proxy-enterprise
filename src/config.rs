@@ -17,6 +17,28 @@ pub struct Config {
     pub connect_block_reserved: bool,
     pub policy: PolicyConfig,
     pub mitm: MitmConfig,
+    pub content: ContentConfig,
+}
+
+/// Content-capture (DLP/article-9) config: whether captured prompt content is
+/// shipped to the encrypted content channel at all (runtime toggle, not a
+/// Cargo feature — capture is dependency-free), and the bound on how many
+/// bytes of the body are scanned/captured. OFF by default — this is an
+/// opt-in capability distinct from analytics-only ingestion, gated further at
+/// call sites by backend `mode == full` and an approved provider.
+#[derive(Debug, Clone)]
+pub struct ContentConfig {
+    pub enabled: bool,
+    pub max_capture_bytes: usize,
+}
+
+impl Default for ContentConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_capture_bytes: 262_144,
+        }
+    }
 }
 
 /// Content-governance (MITM) config: whether the on-the-fly TLS interception
@@ -198,6 +220,7 @@ impl Default for Config {
             connect_block_reserved: true,
             policy: PolicyConfig::default(),
             mitm: MitmConfig::default(),
+            content: ContentConfig::default(),
         }
     }
 }
@@ -258,6 +281,8 @@ struct FileConfig {
     policy: FilePolicy,
     #[serde(default)]
     mitm: FileMitm,
+    #[serde(default)]
+    content: FileContent,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -266,6 +291,14 @@ struct FileMitm {
     enabled: Option<bool>,
     #[serde(default)]
     ca_dir: Option<String>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct FileContent {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    max_capture_bytes: Option<usize>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -382,6 +415,7 @@ impl Config {
                 cfg.policy.rules = f.policy.rules;
             }
             apply_file_mitm(&mut cfg.mitm, f.mitm);
+            apply_file_content(&mut cfg.content, &f.content);
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
@@ -404,15 +438,7 @@ impl Config {
         if let Some(v) = env.get("AERYTH_TRUSTED_HEADER") {
             v.clone_into(&mut cfg.identity.trusted_header);
         }
-        if let Some(v) = env.get("AERYTH_SHADOW_ENABLED") {
-            cfg.shadow.enabled = v != "false" && v != "0";
-        }
-        if let Some(v) = env.get("AERYTH_POLICY_ENABLED") {
-            cfg.policy.enabled = v != "false" && v != "0";
-        }
-        if let Some(v) = env.get("AERYTH_MITM_ENABLED") {
-            cfg.mitm.enabled = v != "false" && v != "0";
-        }
+        apply_bool_env_toggles(&mut cfg, env);
 
         // Guardrails: an unsafe upstream is fatal; an unsafe ingest URL is disabled.
         if !is_tls_safe(&cfg.anthropic_upstream) {
@@ -435,6 +461,35 @@ fn apply_file_mitm(mitm: &mut MitmConfig, file: FileMitm) {
     }
     if let Some(d) = file.ca_dir {
         mitm.ca_dir = d;
+    }
+}
+
+/// Folds a parsed `[content]` file section onto the (default-seeded) config.
+fn apply_file_content(content: &mut ContentConfig, file: &FileContent) {
+    if let Some(e) = file.enabled {
+        content.enabled = e;
+    }
+    if let Some(b) = file.max_capture_bytes {
+        content.max_capture_bytes = b;
+    }
+}
+
+/// Folds the shared "off/on via env" toggles (a truthy string other than
+/// `"false"`/`"0"` enables the capability) for every runtime-toggle config
+/// section. Kept out of `from_sources` purely to stay under the function
+/// length lint.
+fn apply_bool_env_toggles(cfg: &mut Config, env: &HashMap<String, String>) {
+    if let Some(v) = env.get("AERYTH_SHADOW_ENABLED") {
+        cfg.shadow.enabled = v != "false" && v != "0";
+    }
+    if let Some(v) = env.get("AERYTH_POLICY_ENABLED") {
+        cfg.policy.enabled = v != "false" && v != "0";
+    }
+    if let Some(v) = env.get("AERYTH_MITM_ENABLED") {
+        cfg.mitm.enabled = v != "false" && v != "0";
+    }
+    if let Some(v) = env.get("AERYTH_CONTENT_ENABLED") {
+        cfg.content.enabled = v != "false" && v != "0";
     }
 }
 
@@ -634,5 +689,18 @@ action = "warn"
         let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
         assert!(cfg.mitm.enabled);
         assert_eq!(cfg.mitm.ca_dir, "/etc/aeryth/ca");
+    }
+
+    #[test]
+    fn content_defaults_and_file_override() {
+        let cfg = Config::default();
+        assert!(!cfg.content.enabled); // OFF by default
+        assert_eq!(cfg.content.max_capture_bytes, 262_144);
+
+        let toml = "port = 8080\n[content]\nenabled = true\nmax_capture_bytes = 1024\n";
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert!(cfg.content.enabled);
+        assert_eq!(cfg.content.max_capture_bytes, 1024);
     }
 }

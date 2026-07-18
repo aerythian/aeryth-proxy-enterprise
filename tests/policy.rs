@@ -32,6 +32,7 @@ fn base_cfg() -> Config {
         connect_block_reserved: false,
         policy: PolicyConfig::default(),
         mitm: aeryth_proxy_enterprise::config::MitmConfig::default(),
+        content: aeryth_proxy_enterprise::config::ContentConfig::default(),
     }
 }
 
