@@ -43,6 +43,9 @@ pub use policy::{Action, PolicyEngine};
 pub mod dlp;
 pub use dlp::{DlpScanner, DlpVerdict};
 
+pub mod content;
+pub use content::{ContentPayload, ContentSender};
+
 #[cfg(feature = "mitm")]
 pub mod mitm;
 
