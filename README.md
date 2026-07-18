@@ -323,11 +323,13 @@ through the **same relay handler** used for the base-URL integration —
 so CONNECT/`HTTPS_PROXY` traffic (browsers, unmanaged apps/scripts) now
 gets real token measurement, exactly like configured-upstream traffic
 does. The handler forwards the request body to the real upstream and
-tees usage from the response; **it does not capture or persist the body**
-— only counts/metadata reach the ingestion pipeline. A TLS-terminate or
-HTTP-serve error closes only that one session (logged as host + a session
-marker, never the CA/leaf private key, body, or auth headers) — it never
-turns into a broader proxy failure.
+tees usage from the response; **by default it does not capture or persist
+the body** — only counts/metadata reach the ingestion pipeline. Reading
+the body content itself is a further opt-in, gated separately (see
+"Content channel + DLP" below). A TLS-terminate or HTTP-serve error
+closes only that one session (logged as host + a session marker, never
+the CA/leaf private key, body, or auth headers) — it never turns into a
+broader proxy failure.
 
 On first start with `[mitm].enabled = true`, the proxy generates a private
 CA under `[mitm].ca_dir` (default `~/.aeryth/ca`) and persists it as
@@ -354,10 +356,65 @@ shadow/non-443 destination), the proxy sees destinations and token
 metadata only** — it never reads request or response content. Reading
 content in flight is subject to the RGPD gate: a documented legal basis, a
 DPIA, and CSE (works council) consultation before it is switched on for
-real traffic. Phase C (an encrypted content channel + DLP, with body
-capture gated additionally on that channel) is forthcoming; this slice
-ships and verifies TLS termination and token measurement only — no prompt
-content is persisted yet.
+real traffic.
+
+## Content channel + DLP (Article-9)
+
+With the decrypted body already in hand on the relay/MITM path (Phase C),
+the proxy can optionally capture prompt content — under a strict,
+independent gate — run it through a heuristic DLP scan for GDPR Article-9
+special categories, and drop anything flagged rather than ever ship it.
+This is the enforcement of the RGPD gate above: content-analysis still
+requires a documented legal basis, a DPIA, and CSE consultation before an
+organization switches it on for real traffic; nothing here substitutes for
+that process.
+
+**Content capture requires ALL of the following; any one failing means no
+content is read for shipping, only metadata:**
+
+1. **Runtime toggle**: `[content].enabled = true` (or
+   `AERYTH_CONTENT_ENABLED=true`, default `false`) *and* an ingest endpoint
+   configured — content capture is dependency-free, so this is a config
+   flag, not a Cargo feature.
+2. **Backend mode**: the account's polled operating mode must be `full`
+   (the same kill switch as MITM — `mode.current()` is read **per
+   request**, so a backend flip `full → rgpd` stops all content capture
+   within one poll interval; a `rgpd` start means no capture at all).
+3. **Approved provider**: the request's tool/provider classification must
+   be `Approved` (sanctioned APIs only — never Shadow-AI or unknown
+   destinations).
+
+This applies uniformly to **both the relay path and the MITM-terminated
+path**, since both flow through the same handler hook right after the
+request body is buffered.
+
+When the gate holds, a `DlpScanner` (dependency-free, keyword heuristics
+over English + French terms) scans the first `[content].max_capture_bytes`
+of the body (default 256 KiB — bounded, in-memory, synchronous) for
+GDPR Article-9 special-category signals: health, sexual orientation,
+religion, political opinion, racial/ethnic origin, trade-union membership,
+genetic/biometric data.
+
+- **Flagged sensitive → drop-and-never-persist.** The prompt text is
+  never sent to the content channel and never logged. Only a derivative —
+  `isSensitive: true` on the usage event — rides the existing metadata
+  pipeline; the categories that matched are logged, the text never is.
+- **Not flagged → shipped fire-and-forget** to the encrypted content
+  channel, `POST {ingestBase}/w/{account}/{key}/content` (reusing the
+  ingest key/account), where the server encrypts at rest with a short
+  retention window. The send goes through a bounded queue that
+  drop-newest on overflow — like ingest, it never blocks the client
+  request, and a delivery failure is logged (host/status only, never the
+  content) and otherwise swallowed.
+
+The heuristic DLP scanner is intentionally **conservative and
+low-precision by design**: it is a cheap gate whose job is to keep
+special-category content out of storage, not to classify prompts
+accurately. High-precision perso/pro and Article-9 classification is a
+control-plane (RAG) concern, deferred beyond this slice — along with
+redaction (as opposed to drop), per-scope content policy, conversation
+stitching, a content-audit exception mode, and the consent/DPIA workflow
+itself (all control-plane/console work).
 
 ## Ingestion contract v1
 
@@ -366,9 +423,13 @@ content is persisted yet.
   account, and user attribution are computed server-side and never appear
   in the body.
 - `GET /v1/w/{account}/mode` → `{ "mode": "rgpd" | "full" }`.
+- `POST /v1/w/{account}/{key}/content` with `Authorization: Bearer <secret>`
+  — the encrypted content channel (see "Content channel + DLP" above), used
+  only when `[content].enabled` and the rest of the capture gate hold.
 - The ingest queue is bounded (1024 events), drop-newest on overflow
   (non-blocking `try_send`), posts with a 5s timeout, and does not retry in
-  this slice.
+  this slice. The content queue (512) follows the same drop-newest,
+  fire-and-forget discipline.
 
 ## Running it
 
