@@ -2,8 +2,9 @@
 //! path (Phase B). `should_mitm` is the triple-gate; `serve` terminates TLS
 //! on the upgraded stream with the per-host leaf and runs the decrypted
 //! HTTP/1 connection through the same relay handler the base-URL traffic
-//! uses, so token measurement is identical either way. No content capture
-//! happens here — the body is forwarded, not persisted (Phase C).
+//! uses, so token measurement is identical either way. Content capture
+//! (Phase C) also applies to this path via that same shared handler hook,
+//! gated by `[content].enabled` ∧ backend `mode=full` ∧ an approved provider.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -71,7 +72,8 @@ where
             // (see its doc comment for why this calls that instead of
             // `handler::handle` — that would recurse back through the
             // CONNECT dispatch and create a self-referential future type).
-            // Body is forwarded, not captured (Phase C).
+            // Content capture (Phase C) runs inside `respond` via the shared,
+            // gated hook ([content].enabled ∧ mode=full ∧ approved provider).
             let axum_req: axum::extract::Request = req.map(axum::body::Body::new);
             Ok::<_, std::convert::Infallible>(
                 crate::server::handler::respond(st, peer, axum_req).await,
