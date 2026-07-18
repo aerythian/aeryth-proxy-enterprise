@@ -72,6 +72,18 @@ pub struct AppState {
     /// (loopback/private/link-local/unspecified/broadcast) address.
     pub connect_block_reserved: bool,
     pub policy: crate::policy::PolicyEngine,
+    /// Fire-and-forget sender for the encrypted content channel. `Some` only
+    /// when `[content].enabled` AND ingest is configured; `None` means the
+    /// capture hook is a no-op regardless of mode/tool-status (a default
+    /// deployment never captures).
+    pub content: Option<crate::content::ContentSender>,
+    /// Heuristic Article-9 DLP scanner, always constructed (cheap,
+    /// dependency-free); it only ever runs on the path gated by
+    /// `AppState.content.is_some()`.
+    pub dlp: crate::dlp::DlpScanner,
+    /// Bound on how many bytes of a request body are DLP-scanned and, if
+    /// clean, shipped to the content channel. Mirrors `[content].max_capture_bytes`.
+    pub content_max_bytes: usize,
     /// The private CA used to mint per-host leaf certs, when the `mitm`
     /// content-governance capability is compiled in and enabled at runtime.
     /// `None` when disabled (or the feature is off) — there is no
@@ -113,6 +125,15 @@ impl AppState {
         let identity = crate::identity::chain::IdentityChain::from_config(cfg);
         let shadow = crate::shadow::ShadowCatalog::from_config(cfg);
         let policy = crate::policy::PolicyEngine::from_config(cfg);
+        let content = if cfg.content.enabled {
+            cfg.ingest
+                .as_ref()
+                .map(|i| crate::content::ContentSender::spawn(i, http.clone()))
+        } else {
+            None
+        };
+        let dlp = crate::dlp::DlpScanner::new();
+        let content_max_bytes = cfg.content.max_capture_bytes;
         #[cfg(feature = "mitm")]
         let ca = if cfg.mitm.enabled {
             Some(std::sync::Arc::new(
@@ -135,6 +156,9 @@ impl AppState {
             )),
             connect_block_reserved: cfg.connect_block_reserved,
             policy,
+            content,
+            dlp,
+            content_max_bytes,
             #[cfg(feature = "mitm")]
             ca,
         }))

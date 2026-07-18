@@ -83,6 +83,11 @@ async fn try_handle(
     let tool_status = provider.tool_status();
     let provider_id = provider.id().to_string();
     let parser = provider.new_parser();
+    let ctx = RequestCtx {
+        host: upstream_host.clone(),
+        app_source: app_source.clone(),
+        subject_id: subject_id.clone(),
+    };
 
     // Policy decision — in-memory, synchronous, no network I/O. A `block`
     // is an explicit, operator-configured refusal (403) audited via a
@@ -93,22 +98,23 @@ async fn try_handle(
         subject: subject_id.as_deref(),
     });
     if action == crate::policy::Action::Block {
-        emit_block_event(
+        return Ok(block_response(
             &state,
             &upstream_host,
             tool_status,
             &provider_id,
             app_source.as_deref(),
             subject_id.as_deref(),
-        );
-        tracing::info!(host = %upstream_host, "policy block — relay refused");
-        return Ok((StatusCode::FORBIDDEN, "blocked by policy").into_response());
+        ));
     }
 
     // Buffer the request body (bounded).
     let body_bytes = axum::body::to_bytes(req.into_body(), BODY_CAP)
         .await
         .map_err(|_| ProxyError::BodyTooLarge)?;
+
+    // Content capture (gated + DLP drop-and-never-persist; see `capture_content`).
+    let is_sensitive = capture_content(&state, tool_status, &ctx, &body_bytes);
 
     // Forward; latency = request -> first response received.
     let started = Instant::now();
@@ -124,11 +130,6 @@ async fn try_handle(
     // once the response stream completes (or the client disconnects early)
     // — never delays bytes to the client, never fails the request.
     let st = state.clone();
-    let ctx = RequestCtx {
-        host: upstream_host.clone(),
-        app_source: app_source.clone(),
-        subject_id: subject_id.clone(),
-    };
     let on_ready = move |usage: Option<crate::usage::Usage>| {
         if let Some(u) = usage {
             let mut ev = UsageEvent {
@@ -147,7 +148,7 @@ async fn try_handle(
                 id: None,
                 subject_id: None,
                 reroute_action: (action == crate::policy::Action::Warn).then(|| "warn".to_string()),
-                is_sensitive: None,
+                is_sensitive,
             };
             st.registry.on_measure(&mut ev, &ctx);
             tracing::info!(
@@ -172,6 +173,66 @@ async fn try_handle(
     Ok(builder
         .body(Body::from_stream(teed))
         .expect("valid response"))
+}
+
+/// Returns `Some(true)` if the body was flagged Article-9 sensitive (dropped,
+/// not shipped), `Some(false)` if captured+shipped, `None` if capture was not
+/// active. Never blocks; never logs content.
+fn capture_content(
+    state: &AppState,
+    tool_status: crate::event::ToolStatus,
+    ctx: &RequestCtx,
+    body: &[u8],
+) -> Option<bool> {
+    let sender = state.content.as_ref()?; // [content].enabled + ingest configured
+    if state.mode.current() != crate::mode::Mode::Full {
+        return None; // kill switch
+    }
+    if tool_status != crate::event::ToolStatus::Approved {
+        return None; // sanctioned APIs only
+    }
+    // Bound the scanned/captured slice.
+    let cap = state.content_max_bytes.min(body.len());
+    let text = String::from_utf8_lossy(&body[..cap]).into_owned();
+    let verdict = state.dlp.scan(&text);
+    if verdict.sensitive {
+        tracing::info!(
+            host = %ctx.host,
+            categories = ?verdict.categories,
+            "content flagged sensitive — dropped, not persisted"
+        );
+        return Some(true); // derivative only; text NEVER leaves the process
+    }
+    sender.send(crate::content::ContentPayload {
+        ts: super::now_ms(),
+        host: ctx.host.clone(),
+        subject_id: ctx.subject_id.clone(),
+        app_source: ctx.app_source.clone(),
+        content: text,
+    });
+    Some(false)
+}
+
+/// Builds the `403` returned for a policy-blocked request, auditing it via a
+/// metadata-only event first.
+fn block_response(
+    state: &AppState,
+    upstream_host: &str,
+    tool_status: crate::event::ToolStatus,
+    provider_id: &str,
+    app_source: Option<&str>,
+    subject_id: Option<&str>,
+) -> Response {
+    emit_block_event(
+        state,
+        upstream_host,
+        tool_status,
+        provider_id,
+        app_source,
+        subject_id,
+    );
+    tracing::info!(host = %upstream_host, "policy block — relay refused");
+    (StatusCode::FORBIDDEN, "blocked by policy").into_response()
 }
 
 /// Audits a policy block on the relay path: a metadata-only `UsageEvent`
