@@ -46,3 +46,168 @@ async fn client_trusting_ca_completes_handshake_and_echoes() {
     assert_eq!(&back, b"hello");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines, clippy::similar_names)]
+async fn mitm_connect_measures_tokens_end_to_end() {
+    use aeryth_proxy_enterprise::config::{Config, IngestConfig};
+    use aeryth_proxy_enterprise::{build_router, AppState};
+    use axum::{
+        extract::{Path, State},
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+
+    // fake upstream (the "real" api.anthropic.com) — plain HTTP, returns usage JSON
+    let up = Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                "{\"model\":\"m\",\"usage\":{\"input_tokens\":11,\"output_tokens\":22}}",
+            )
+        }),
+    );
+    let upl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = upl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upl, up).await.unwrap();
+    });
+
+    // fake ingest + mode=full
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let ing = Router::new()
+        .route(
+            "/v1/w/:a/:k/events",
+            post(
+                |Path(_): Path<(String, String)>,
+                 State(s): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+                 Json(b): Json<serde_json::Value>| async move {
+                    s.lock().unwrap().push(b);
+                    axum::http::StatusCode::ACCEPTED
+                },
+            ),
+        )
+        .route(
+            "/v1/w/:a/mode",
+            get(|Path(_): Path<String>| async { Json(serde_json::json!({"mode":"full"})) }),
+        )
+        .with_state(seen.clone());
+    let ingl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ing_addr = ingl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(ingl, ing).await.unwrap();
+    });
+
+    // proxy: mitm enabled, upstream = fake http, ingest+mode from the fake
+    let dir = std::env::temp_dir().join(format!("aeryth-mitm-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = Config {
+        anthropic_upstream: format!("http://127.0.0.1:{}", up_addr.port()),
+        mode_poll_secs: 1,
+        ingest: Some(IngestConfig {
+            base_url: format!("http://127.0.0.1:{}/v1", ing_addr.port()),
+            account: "a".into(),
+            key_id: "k".into(),
+            secret: "s".into(),
+        }),
+        mitm: aeryth_proxy_enterprise::config::MitmConfig {
+            enabled: true,
+            ca_dir: dir.to_string_lossy().into_owned(),
+        },
+        ..Config::default()
+    };
+
+    let state = AppState::from_config(&cfg).unwrap();
+    let ca_pem = {
+        let ca = CaManager::load_or_generate(&dir).unwrap();
+        ca.ca_cert_pem().to_string()
+    };
+    let app = build_router(state.clone());
+    let proxyl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxyl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            proxyl,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // wait for the mode poll to report full (so should_mitm passes)
+    for _ in 0..60 {
+        if state.mode.current() == aeryth_proxy_enterprise::mode::Mode::Full {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        state.mode.current(),
+        aeryth_proxy_enterprise::mode::Mode::Full
+    );
+
+    // client: CONNECT api.anthropic.com:443, then TLS (trusting CA), then HTTP
+    let mut tcp = TcpStream::connect(proxy_addr).await.unwrap();
+    tcp.write_all(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+        .await
+        .unwrap();
+    let mut head = [0u8; 64];
+    let n = tcp.read(&mut head).await.unwrap();
+    assert!(String::from_utf8_lossy(&head[..n]).starts_with("HTTP/1.1 200"));
+
+    let mut roots = rustls::RootCertStore::empty();
+    for c in rustls_pemfile::certs(&mut ca_pem.as_bytes()) {
+        roots.add(c.unwrap()).unwrap();
+    }
+    let ccfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("api.anthropic.com").unwrap();
+    let mut tls = TlsConnector::from(Arc::new(ccfg))
+        .connect(name, tcp)
+        .await
+        .expect("client trusts CA");
+
+    // minimal HTTP/1.1 request over the terminated TLS
+    tls.write_all(
+        b"POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+    )
+    .await
+    .unwrap();
+    let mut resp = Vec::new();
+    tls.read_to_end(&mut resp).await.unwrap();
+    let resp = String::from_utf8_lossy(&resp);
+    assert!(
+        resp.contains("output_tokens"),
+        "client should receive the upstream body, got: {resp}"
+    );
+
+    // usage event with real tokens was emitted (this is the whole point — CONNECT traffic now measured)
+    // Two events are expected on this CONNECT: an early metadata-only shadow
+    // observation (fired synchronously in `observe_and_decide`, before the
+    // MITM session even starts), then the real usage event once the relay
+    // handler's tee'd response stream completes. Wait for the *tokened* one
+    // specifically — `!seen.is_empty()` would (flakily) stop at the first.
+    for _ in 0..50 {
+        if seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.get("tokensIn").is_some())
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let events = seen.lock().unwrap().clone();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["tokensIn"] == 11 && e["tokensOut"] == 22),
+        "expected a usage event with tokens, got: {events:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
