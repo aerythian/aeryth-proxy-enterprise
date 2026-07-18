@@ -32,10 +32,13 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.13", optional = true }
 tokio-rustls = { version = "0.26", optional = true }
 rustls-pemfile = { version = "2", optional = true }
+base64 = "0.22"
+cross-krb5 = { version = "0.4", optional = true }
 
 [features]
 default = []
 id-ldap = ["dep:ldap3"]
+id-kerberos = ["dep:cross-krb5"]
 mitm = ["dep:rcgen", "dep:tokio-rustls", "dep:rustls-pemfile"]
 
 [dev-dependencies]
