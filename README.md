@@ -285,16 +285,17 @@ action = "block"
 Everything above (relay, CONNECT/Shadow-AI, policy) observes **metadata
 only** — destinations, hosts, token counts — never request/response
 content. Content governance (reading inside the TLS tunnel, so DLP-style
-rules can act on it) is a separate, opt-in capability with its own
-foundation shipped in this slice: a proxy-managed private CA and per-host
-leaf certs. This is **cert machinery only** — no TLS termination and no
-body capture happen yet (that's Phase B).
+rules can act on it) is a separate, opt-in capability built in two phases:
+a proxy-managed private CA + per-host leaf certs (Phase A, cert machinery
+only), and TLS termination + token measurement over the decrypted stream
+(Phase B, this slice). **Prompt/response body content is still not
+persisted anywhere** — that's Phase C.
 
-MITM is triple-gated, and all three gates must be satisfied before any
-content is ever read:
+MITM is triple-gated, and all gates must be satisfied before the proxy
+terminates TLS on *any* connection:
 
-1. **Compile-time**: the `mitm` Cargo feature (a heavy dependency, `rcgen`,
-   only linked when you opt in):
+1. **Compile-time**: the `mitm` Cargo feature (heavy deps, `rcgen` +
+   `tokio-rustls` + `rustls-pemfile`, only linked when you opt in):
 
    ```bash
    cargo build --features mitm
@@ -302,10 +303,31 @@ content is ever read:
 
 2. **Runtime**: `[mitm].enabled = true` in config (or
    `AERYTH_MITM_ENABLED=true`) — off by default even in a `mitm`-featured
-   binary.
-3. **Backend mode**: content is only ever captured when the account's
-   backend mode is `full` (Phase B wires this gate to the capture path;
-   this slice only builds the cert machinery it will use).
+   binary. This is what makes a CA available (`state.ca.is_some()`).
+3. **Backend mode**: the account's polled operating mode must be `full`
+   (see the kill-switch poll above); the proxy always starts in `rgpd` and
+   only begins terminating TLS once the backend reports `full`. Flipping
+   the backend back to `rgpd` halts *new* terminations within one poll
+   interval — in-flight sessions are allowed to drain, nothing is force-
+   closed.
+4. **Destination**: the CONNECT target must classify as an **approved**
+   LLM API (Shadow-AI catalog) on port **443**. Shadow/unknown
+   destinations, non-443 ports, and anything that fails an earlier gate
+   are always blind-tunnelled — byte-identical to the no-MITM path, no
+   decryption, no cert presented.
+
+When all four gates hold, the proxy completes the CONNECT tunnel, then
+terminates TLS on it with a per-host leaf signed by the fleet CA
+(`CaManager::leaf_for(host)`), and serves the decrypted HTTP/1 stream
+through the **same relay handler** used for the base-URL integration —
+so CONNECT/`HTTPS_PROXY` traffic (browsers, unmanaged apps/scripts) now
+gets real token measurement, exactly like configured-upstream traffic
+does. The handler forwards the request body to the real upstream and
+tees usage from the response; **it does not capture or persist the body**
+— only counts/metadata reach the ingestion pipeline. A TLS-terminate or
+HTTP-serve error closes only that one session (logged as host + a session
+marker, never the CA/leaf private key, body, or auth headers) — it never
+turns into a broader proxy failure.
 
 On first start with `[mitm].enabled = true`, the proxy generates a private
 CA under `[mitm].ca_dir` (default `~/.aeryth/ca`) and persists it as
@@ -314,8 +336,8 @@ is never logged, and is written owner-only (`0600` on Unix).** Subsequent
 starts reload the same CA instead of regenerating it.
 
 IT distributes the CA's *public* certificate to the fleet (GPO/MDM) so
-managed devices trust the per-host certs the proxy will present once TLS
-termination lands in Phase B. Fetch it from the running proxy:
+managed devices trust the per-host certs the proxy presents once it starts
+terminating TLS. Fetch it from the running proxy:
 
 ```bash
 curl http://127.0.0.1:8080/_aeryth/ca.pem
@@ -327,14 +349,15 @@ enabled = true
 ca_dir = "/etc/aeryth/ca"   # default: ~/.aeryth/ca
 ```
 
-**Without MITM, the proxy sees destinations and token metadata only** — it
-never reads request or response content. MITM is required *only* for
-content-reading capabilities (DLP-style inspection, coming in Phase C) and
-is subject to the RGPD gate for that use: a documented legal basis, a DPIA,
-and CSE (works council) consultation before it is switched on for real
-traffic. Phase B (TLS termination + capture) and Phase C (encrypted
-content channel + DLP) are forthcoming; this slice ships and verifies only
-the CA/cert foundation they depend on.
+**Without MITM (feature absent, `enabled = false`, mode `rgpd`, or a
+shadow/non-443 destination), the proxy sees destinations and token
+metadata only** — it never reads request or response content. Reading
+content in flight is subject to the RGPD gate: a documented legal basis, a
+DPIA, and CSE (works council) consultation before it is switched on for
+real traffic. Phase C (an encrypted content channel + DLP, with body
+capture gated additionally on that channel) is forthcoming; this slice
+ships and verifies TLS termination and token measurement only — no prompt
+content is persisted yet.
 
 ## Ingestion contract v1
 
