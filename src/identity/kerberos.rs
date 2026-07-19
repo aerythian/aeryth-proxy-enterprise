@@ -53,6 +53,9 @@ impl IdentityResolver for KerberosResolver {
 #[cfg(feature = "id-kerberos")]
 pub struct Krb5Acceptor {
     pub spn: Option<String>,
+    /// Kept for reference/config plumbing; the `KRB5_KTNAME` env var it
+    /// controls is applied once at startup (see `identity::chain::build_kerberos`),
+    /// never at accept time.
     pub keytab: Option<String>,
 }
 
@@ -79,22 +82,16 @@ impl GssAcceptor for Krb5Acceptor {
 /// treated as a failure (fail-closed, `None`).
 #[cfg(feature = "id-kerberos")]
 fn accept_gss(cfg: &Krb5Acceptor, token: &[u8]) -> anyhow::Result<String> {
-    use cross_krb5::{AcceptFlags, K5Ctx, K5ServerCtx, ServerCtx, Step};
+    use cross_krb5::{AcceptFlags, K5ServerCtx, ServerCtx, Step};
 
-    // If a keytab path is configured, point GSSAPI at it (process-wide env
-    // the krb5 libs read). SSPI (Windows) ignores this and uses the
-    // machine/service credentials instead.
-    if let Some(kt) = &cfg.keytab {
-        std::env::set_var("KRB5_KTNAME", kt);
-    }
+    // The keytab (`KRB5_KTNAME`) is applied once at startup in
+    // `identity::chain::build_kerberos`, not here -- see that function for
+    // why it must not be touched per-request. SSPI (Windows) ignores the env
+    // var and uses the machine/service credentials instead.
     let pending = ServerCtx::new(AcceptFlags::empty(), cfg.spn.as_deref())?;
     match pending.step(token)? {
         Step::Finished((mut ctx, _reply_token)) => {
             let principal = K5ServerCtx::client(&mut ctx)?;
-            // Drop the fully-negotiated context's TTL/wrap capability
-            // explicitly rather than let an unused-var lint fire; we only
-            // need the principal for identity resolution.
-            let _ = K5Ctx::ttl(&mut ctx);
             Ok(principal)
         }
         Step::Continue(_) => {

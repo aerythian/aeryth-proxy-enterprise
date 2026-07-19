@@ -74,10 +74,24 @@ fn build_ldap(id: &crate::config::IdentityConfig) -> Option<Box<dyn IdentityReso
     }
 }
 
+#[cfg(feature = "id-kerberos")]
+static KTNAME_ONCE: std::sync::Once = std::sync::Once::new();
+
 fn build_kerberos(id: &crate::config::IdentityConfig) -> Option<Box<dyn IdentityResolver>> {
     let cfg = id.kerberos.as_ref()?;
     #[cfg(feature = "id-kerberos")]
     {
+        // Point GSSAPI at the configured keytab exactly once, at startup,
+        // before the server accepts any connections (`build_kerberos` runs
+        // single-threaded inside `AppState::from_config`). `KRB5_KTNAME` is
+        // process-global; mutating it per-request from tokio worker threads
+        // would race krb5's internal `getenv` (UB). `Once` also makes
+        // repeated `AppState::from_config` calls (e.g. in tests) a no-op.
+        if let Some(kt) = cfg.keytab.as_ref() {
+            KTNAME_ONCE.call_once(|| {
+                std::env::set_var("KRB5_KTNAME", kt);
+            });
+        }
         let acceptor = Arc::new(super::kerberos::Krb5Acceptor {
             spn: cfg.spn.clone(),
             keytab: cfg.keytab.clone(),
