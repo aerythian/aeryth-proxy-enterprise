@@ -1,0 +1,28 @@
+# Deployment config for CORP (overlay only — never edit core to change
+# behavior; put everything here). Built with `features = "id-kerberos"`.
+port = 8080
+upstream = "https://api.anthropic.com"
+
+[identity]
+# Kerberos first (SSO via Proxy-Authorization: Negotiate on CONNECT), then a
+# subnet fallback for hosts/service accounts without a Kerberos ticket.
+order = ["kerberos", "ip"]
+
+[[identity.ip_rules]]
+cidr = "10.0.0.0/8"
+subject = "corp-lan"
+
+[identity.kerberos]
+spn = "HTTP/proxy.corp.example@CORP.EXAMPLE"
+keytab = "/etc/aeryth/proxy.keytab"
+
+[shadow]
+enabled = true
+
+[policy]
+enabled = true
+default_action = "allow"
+
+[[policy.rules]]
+match = "classification:shadow"
+action = "block"

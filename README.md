@@ -133,6 +133,30 @@ subject = "corp-lan"
   cargo build --features id-ldap
   ```
 
+- **`kerberos`** — authenticates forward-proxy clients via
+  `Proxy-Authorization: Negotiate <token>` (SPNEGO/Kerberos SSO, sent on the
+  `CONNECT` request) and uses the validated principal (e.g.
+  `alice@CORP.EXAMPLE`) as the `subjectId`. Gated behind the `id-kerberos`
+  Cargo feature (`cargo build --features id-kerberos`), which links
+  `cross-krb5` (SSPI on Windows, GSSAPI on Unix — Linux builds need
+  `libkrb5-dev`). An absent/invalid token resolves to `None` (fail-closed on
+  auth; it never blocks traffic). The proxy needs a service keytab; configure:
+
+  ```toml
+  [identity.kerberos]
+  spn = "HTTP/proxy.corp.example@CORP.EXAMPLE"
+  keytab = "/etc/aeryth/proxy.keytab"
+  ```
+
+  Like `ldap`, `kerberos` in `order` without the feature (or without an
+  `[identity.kerberos]` block) is skipped with a logged warning. The real
+  GSSAPI path is validated at deployment against a KDC; the resolver logic is
+  unit-tested against a mock acceptor. Issuing a `407 Proxy-Authenticate:
+  Negotiate` challenge (the proxy *demanding* auth) is a planned follow-up —
+  today the resolver consumes a token the client sends. See
+  `clients/example-corp-krb/` for a Kerberos client fork (contrast with
+  `clients/example-acme/`, which uses LDAP — same core, different overlay).
+
 - **No secrets in logs.** An LDAP bind password, a trusted-header value, and
   `subjectId` itself are never logged at info level — only resolver name and
   cache hit/miss.

@@ -33,11 +33,12 @@ impl IdentityResolver for KerberosResolver {
 
     fn resolve(&self, input: &IdentityInput) -> Option<String> {
         let value = input.headers.get("proxy-authorization")?.to_str().ok()?;
-        // "Negotiate <base64>" (scheme case-insensitive). NOTE: never log
-        // `value`/the decoded token — they are credential material.
-        let rest = value
-            .strip_prefix("Negotiate ")
-            .or_else(|| value.strip_prefix("negotiate "))?;
+        // "Negotiate <base64>" (scheme case-insensitive per RFC 7235). NOTE:
+        // never log `value`/the decoded token — they are credential material.
+        let (scheme, rest) = value.split_once(' ')?;
+        if !scheme.eq_ignore_ascii_case("negotiate") {
+            return None;
+        }
         let token = base64::engine::general_purpose::STANDARD
             .decode(rest.trim())
             .ok()?;
