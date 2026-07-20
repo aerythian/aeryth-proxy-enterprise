@@ -61,6 +61,7 @@ built-in defaults `<` `~/.aeryth/config.toml` (or the path in
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
+| `AERYTH_BIND` (or config `bind`) | Interface the listener binds to | `127.0.0.1` |
 | `PROXY_PORT` (or `AERYTH_PORT`) | Port the proxy listens on | `8080` |
 | `AERYTH_UPSTREAM` | Anthropic upstream base URL (must be TLS-safe) | `https://api.anthropic.com` |
 | `AERYTH_INGEST_URL` | Ingestion base URL (contract v1) | unset (ingestion disabled) |
@@ -73,6 +74,15 @@ built-in defaults `<` `~/.aeryth/config.toml` (or the path in
 Ingestion is only enabled once all four `AERYTH_INGEST_*` values are set
 *and* the resulting URL is TLS-safe; otherwise the proxy runs measurement
 locally (logged only) and skips ingestion.
+
+By default the proxy binds `127.0.0.1` — loopback-only, unreachable from
+other hosts. A fleet deployment (clients pointed at this proxy over the
+network, e.g. for the forward-proxy/MITM/Kerberos feature set) must set
+`bind` (or `AERYTH_BIND`) to a reachable address, such as `0.0.0.0` or a
+specific interface address. Doing so **exposes the proxy to the network**
+— pair it with a tight `connect_allowed_ports` allowlist (see "Forward
+proxy & Shadow AI" below) and policy rules (see "Policy / re-routing"
+below) so an open bind doesn't also become an open relay.
 
 ## Identity
 
@@ -156,6 +166,8 @@ subject = "corp-lan"
   today the resolver consumes a token the client sends. See
   `clients/example-corp-krb/` for a Kerberos client fork (contrast with
   `clients/example-acme/`, which uses LDAP — same core, different overlay).
+  See `docs/FORKING.md` for how a client overlay (a real git fork under
+  `clients/<name>/`) is created, built, and kept in sync with upstream.
 
 - **No secrets in logs.** An LDAP bind password, a trusted-header value, and
   `subjectId` itself are never logged at info level — only resolver name and
@@ -222,14 +234,21 @@ This gives two ingress modes, chosen by how a client is configured:
 ```toml
 [shadow]
 enabled = true                 # runtime toggle; default true
-approved_hosts = ["anthropic.com", "openai.com", "googleapis.com", "..."]
+approved_hosts = ["api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com", "..."]
 shadow_hosts = ["chat.openai.com", "chatgpt.com", "claude.ai", "..."]
 
 connect_allowed_ports = [443]  # anti open-relay; empty = deny all CONNECTs
 ```
 
-- `approved_hosts` / `shadow_hosts` are lowercased host **substrings**;
-  a destination host matching an `approved_hosts` entry wins over a
+- `approved_hosts` / `shadow_hosts` are lowercased and matched on the
+  **domain boundary**, not a raw substring: a destination host matches an
+  entry only if it *is* that entry, or is a subdomain of it (a trailing
+  dot on the destination host is trimmed first, so an absolute FQDN still
+  matches). For example `chat.openai.com` matches the `shadow_hosts` entry
+  `chat.openai.com`, but does **not** match an `approved_hosts` entry of
+  `api.openai.com` — it isn't `api.openai.com` and isn't a subdomain of
+  it — so it correctly classifies as `shadow`, not `approved`. A
+  destination host matching an `approved_hosts` entry wins over a
   `shadow_hosts` match, and anything matching neither is `unknown`.
   Both lists ship with sensible defaults (major LLM APIs as `approved`;
   major consumer AI chat apps as `shadow`) and are only overridable via
@@ -331,9 +350,12 @@ terminates TLS on *any* connection:
 3. **Backend mode**: the account's polled operating mode must be `full`
    (see the kill-switch poll above); the proxy always starts in `rgpd` and
    only begins terminating TLS once the backend reports `full`. Flipping
-   the backend back to `rgpd` halts *new* terminations within one poll
-   interval — in-flight sessions are allowed to drain, nothing is force-
-   closed.
+   the backend back to `rgpd` stops the proxy from *starting* any new TLS
+   termination within one poll interval (the gate is re-checked on every
+   new `CONNECT`) — but a MITM session that was already terminated before
+   the flip keeps running as a terminated (decrypted) HTTP/1 connection
+   for its lifetime; it is not force-closed or "un-terminated" back to a
+   blind tunnel, and stays terminated until the client itself closes it.
 4. **Destination**: the CONNECT target must classify as an **approved**
    LLM API (Shadow-AI catalog) on port **443**. Shadow/unknown
    destinations, non-443 ports, and anything that fails an earlier gate
@@ -400,10 +422,16 @@ content is read for shipping, only metadata:**
    `AERYTH_CONTENT_ENABLED=true`, default `false`) *and* an ingest endpoint
    configured — content capture is dependency-free, so this is a config
    flag, not a Cargo feature.
-2. **Backend mode**: the account's polled operating mode must be `full`
-   (the same kill switch as MITM — `mode.current()` is read **per
-   request**, so a backend flip `full → rgpd` stops all content capture
-   within one poll interval; a `rgpd` start means no capture at all).
+2. **Backend mode (FR13 kill switch)**: the account's polled operating
+   mode must be `full` (the same kill switch as MITM — `mode.current()` is
+   read **per request**, so a backend flip `full → rgpd` stops content
+   *capture* on every subsequent request within one poll interval; a
+   `rgpd` start means no capture at all). This is narrower than "instant
+   fleet-wide un-decryption": the same flip also stops the MITM gate from
+   starting any *new* TLS termination (gate 3 above), but it does not
+   touch a MITM tunnel that was already terminated before the flip — that
+   tunnel keeps serving decrypted requests (with capture now suppressed by
+   this same mode check) until the client closes it.
 3. **Approved provider**: the request's tool/provider classification must
    be `Approved` (sanctioned APIs only — never Shadow-AI or unknown
    destinations).

@@ -12,8 +12,13 @@ use tokio::io::copy_bidirectional;
 use tokio::net::TcpStream;
 
 /// Handles an HTTP `CONNECT`: classify the destination for Shadow-AI
-/// (metadata only), then tunnel raw bytes to it. Never decrypts or inspects
-/// the stream — TLS content never touches Aeryth.
+/// (metadata only), then tunnel raw bytes to it. The tunnel is blind by
+/// default — never decrypted or inspected. It is TLS-terminated only when
+/// the MITM triple-gate holds for this destination (feature `mitm` +
+/// `[mitm].enabled` + backend mode `full` + an approved, catalog-routable
+/// API on port 443, see the `mitm` branch below); every other case —
+/// feature absent, MITM off, mode `rgpd`, or a shadow/unknown/non-443
+/// destination — is never decrypted and TLS content never touches Aeryth.
 ///
 /// `async` to match the handler shape callers `.await` uniformly with the
 /// relay path (`handler::handle`); the tunnel itself runs in a spawned task
