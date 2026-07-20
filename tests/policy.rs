@@ -153,3 +153,93 @@ async fn policy_block_refuses_relay_forward() {
     assert_eq!(events[0]["rerouteAction"], "block");
     assert!(events[0].get("tokensIn").is_none()); // block emits metadata only, no usage
 }
+
+#[tokio::test]
+async fn policy_warn_forwards_and_tags_usage_event() {
+    // fake upstream: returns a non-streaming JSON body carrying usage, so the
+    // relay actually forwards (unlike `block`) and the tee measures it.
+    let upstream = Router::new().route(
+        "/v1/messages",
+        post(|| async {
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"model":"claude-opus-4","usage":{"input_tokens":5,"output_tokens":7}}"#,
+            )
+        }),
+    );
+    let upl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = upl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(upl, upstream).await.unwrap();
+    });
+
+    // ingest sink to observe the audit event
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let ing = Router::new()
+        .route(
+            "/v1/w/:a/:k/events",
+            post(
+                |Path(_): Path<(String, String)>,
+                 State(s): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+                 Json(b): Json<serde_json::Value>| async move {
+                    s.lock().unwrap().push(b);
+                    StatusCode::ACCEPTED
+                },
+            ),
+        )
+        .route(
+            "/v1/w/:a/mode",
+            get(|Path(_): Path<String>| async { Json(serde_json::json!({"mode":"rgpd"})) }),
+        )
+        .with_state(seen.clone());
+    let ingl = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ing_addr = ingl.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(ingl, ing).await.unwrap();
+    });
+
+    let mut cfg = base_cfg();
+    cfg.anthropic_upstream = format!("http://127.0.0.1:{}", up_addr.port());
+    cfg.ingest = Some(IngestConfig {
+        base_url: format!("http://127.0.0.1:{}/v1", ing_addr.port()),
+        account: "a".into(),
+        key_id: "k".into(),
+        secret: "s".into(),
+    });
+    // Policy evaluates against the *upstream* host (`anthropic_upstream`),
+    // not the client-supplied `Host` header — mirror `policy_block_refuses_*`
+    // but point the match at the fake upstream we're actually forwarding to.
+    cfg.policy.rules = vec![PolicyRuleCfg {
+        r#match: format!("host:{up_addr}"),
+        action: "warn".into(),
+    }];
+
+    let app = build_router(AppState::from_config(&cfg).unwrap());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/messages")
+        .header(header::HOST, "api.anthropic.com")
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK); // warn forwards, unlike block
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(body.to_vec()).unwrap(),
+        r#"{"model":"claude-opus-4","usage":{"input_tokens":5,"output_tokens":7}}"#
+    );
+
+    for _ in 0..50 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let events = seen.lock().unwrap().clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["rerouteAction"], "warn");
+    assert_eq!(events[0]["tokensIn"], 5);
+    assert_eq!(events[0]["tokensOut"], 7);
+}

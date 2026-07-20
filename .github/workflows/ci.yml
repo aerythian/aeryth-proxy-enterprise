@@ -16,6 +16,23 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings -W clippy::pedantic
       - run: cargo clippy --workspace --features id-ldap --all-targets -- -D warnings -W clippy::pedantic
       - run: cargo test --workspace
+      - run: cargo clippy --workspace --features mitm --all-targets -- -D warnings -W clippy::pedantic
+      - run: cargo test --workspace --features mitm
+      # cross-krb5 links system GSSAPI on Linux (Windows uses SSPI, macOS
+      # ships GSS.framework — neither needs an extra package).
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libkrb5-dev
+      - run: cargo clippy --workspace --features id-kerberos --all-targets -- -D warnings -W clippy::pedantic
+      - run: cargo test --workspace --features id-kerberos
+      - run: cargo clippy --workspace --all-features --all-targets -- -D warnings -W clippy::pedantic
+      - run: cargo test --workspace --all-features
+  client-build:
+    # Exercises the documented fork/overlay build path so it can't rot.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo run -p xtask -- build-client example-acme
   audit:
     runs-on: ubuntu-latest
     steps:

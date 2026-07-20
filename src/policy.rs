@@ -216,6 +216,41 @@ mod tests {
     }
 
     #[test]
+    fn subject_rule_matches_only_the_named_subject() {
+        let mut cfg = Config::default();
+        cfg.policy.rules = vec![
+            crate::config::PolicyRuleCfg {
+                r#match: "subject:alice".into(),
+                action: "block".into(),
+            },
+            crate::config::PolicyRuleCfg {
+                r#match: "any".into(),
+                action: "warn".into(),
+            },
+        ];
+        let e = PolicyEngine::from_config(&cfg);
+        // matches: subject == Some("alice")
+        assert_eq!(
+            e.evaluate(&ctx(
+                "api.anthropic.com",
+                ToolStatus::Approved,
+                Some("alice")
+            )),
+            Action::Block
+        );
+        // does not match: a different subject falls through to "any" (first-match-wins)
+        assert_eq!(
+            e.evaluate(&ctx("api.anthropic.com", ToolStatus::Approved, Some("bob"))),
+            Action::Warn
+        );
+        // does not match: no subject at all falls through to "any"
+        assert_eq!(
+            e.evaluate(&ctx("api.anthropic.com", ToolStatus::Approved, None)),
+            Action::Warn
+        );
+    }
+
+    #[test]
     fn disabled_engine_always_allows() {
         let mut cfg = Config::default();
         cfg.policy.enabled = false;
