@@ -45,6 +45,10 @@ pub async fn handle(
 /// `state.identity.resolve(...)` for this one request so a client can't
 /// evade CONNECT-layer policy by asserting a different identity inside the
 /// decrypted session. `None` for ordinary (non-MITM) relay traffic.
+///
+/// `pub` (rather than `pub(crate)`) only so `tests/subject_override.rs` can
+/// call it directly; not part of the supported public API.
+#[doc(hidden)]
 pub async fn respond(
     state: Arc<AppState>,
     peer: Option<std::net::IpAddr>,

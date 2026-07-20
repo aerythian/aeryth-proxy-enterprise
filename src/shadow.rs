@@ -2,8 +2,9 @@ use crate::config::Config;
 use crate::event::ToolStatus;
 
 /// Classifies an egress destination host as approved (known LLM API),
-/// shadow (known consumer AI tool), or unknown. Substring match on a
-/// lowercased host. Approved wins over shadow.
+/// shadow (known consumer AI tool), or unknown. Matched on the domain
+/// boundary of a lowercased host (`host == entry || host.ends_with(".{entry}")`,
+/// see `host_matches`), not a raw substring. Approved wins over shadow.
 pub struct ShadowCatalog {
     enabled: bool,
     approved: Vec<String>,

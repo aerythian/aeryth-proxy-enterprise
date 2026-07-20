@@ -104,7 +104,8 @@ impl Default for PolicyConfig {
 
 /// Shadow-AI classification config: whether the CONNECT ingress classifies
 /// tunnelled destinations at all (runtime toggle, not a Cargo feature — see
-/// the modularity doctrine), and the substring lists used to classify them.
+/// the modularity doctrine), and the host lists used to classify them (matched
+/// on the domain boundary, not a raw substring — see `shadow::host_matches`).
 #[derive(Debug, Clone)]
 pub struct ShadowConfig {
     pub enabled: bool,

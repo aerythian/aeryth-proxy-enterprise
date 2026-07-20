@@ -216,9 +216,14 @@ This gives two ingress modes, chosen by how a client is configured:
 - **Never blocks / fails open.** Classification and event emission are
   fire-and-forget and never delay or break the tunnel. If ingestion is
   down, the event is dropped — the tunnel is never dropped.
-- **Metadata only.** The CONNECT path never decrypts, buffers, or
-  inspects bytes; a shadow event carries only `host` + `toolStatus` (+
-  subject/app-source).
+- **Blind by default.** The CONNECT path never decrypts, buffers, or
+  inspects bytes *unless* the MITM triple-gate holds for this destination
+  (feature `mitm` + `[mitm].enabled` + backend mode `full` + an approved,
+  catalog-routable API on port 443 — see "Content governance (MITM)"
+  below); a shadow event carries only `host` + `toolStatus` (+
+  subject/app-source), never content, either way. Blind-tunnelled traffic
+  — every case that doesn't clear all four gates — is never decrypted,
+  buffered, or inspected.
 - **No secrets in logs.** The CONNECT path logs only destination `host`,
   `port`, and classification — never body content (there is none to see)
   or auth headers. `subjectId` is not logged at info level.
