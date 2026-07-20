@@ -23,7 +23,10 @@ pub async fn handle(
     if req.method() == Method::CONNECT {
         return super::connect::handle_connect(state, peer, req).await;
     }
-    respond(state, peer, req).await
+    // Top-level relay entry never has a stronger, already-established
+    // subject (that only exists inside a MITM-terminated CONNECT tunnel —
+    // see `mitm::session::serve`), so identity resolution here is unchanged.
+    respond(state, peer, req, None).await
 }
 
 /// The relay path proper (route -> forward -> tee -> ingest), without the
@@ -35,12 +38,20 @@ pub async fn handle(
 /// future — a self-referential opaque-type cycle `tokio::spawn`'s `Send`
 /// bound can't resolve. The decrypted stream a MITM session serves is plain
 /// HTTP for the terminated host; it never carries a `CONNECT` request.
-pub(crate) async fn respond(
+///
+/// `subject_override`, when `Some`, is the subject already resolved at the
+/// CONNECT layer (e.g. from a Kerberos `Proxy-Authorization: Negotiate`
+/// principal) for a MITM-terminated tunnel; it takes precedence over
+/// `state.identity.resolve(...)` for this one request so a client can't
+/// evade CONNECT-layer policy by asserting a different identity inside the
+/// decrypted session. `None` for ordinary (non-MITM) relay traffic.
+pub async fn respond(
     state: Arc<AppState>,
     peer: Option<std::net::IpAddr>,
     req: Request,
+    subject_override: Option<String>,
 ) -> Response {
-    match try_handle(state, peer, req).await {
+    match try_handle(state, peer, req, subject_override).await {
         Ok(resp) => resp,
         Err(e) => e.into_response(),
     }
@@ -50,6 +61,7 @@ async fn try_handle(
     state: Arc<AppState>,
     peer: Option<std::net::IpAddr>,
     req: Request,
+    subject_override: Option<String>,
 ) -> Result<Response, ProxyError> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -74,10 +86,18 @@ async fn try_handle(
         .catalog
         .route(&host, &path)
         .ok_or(ProxyError::Unroutable)?;
-    let subject_id = state.identity.resolve(&crate::identity::IdentityInput {
-        source_ip: peer,
-        headers: in_headers.clone(),
-    });
+    // A subject already established at the CONNECT layer (Kerberos et al.,
+    // threaded in via `subject_override`) always wins over re-resolving from
+    // the inner request's headers — otherwise a client authenticated as one
+    // principal at CONNECT time could assert a different `x-user-id` inside
+    // the decrypted MITM tunnel and evade `subject:`-keyed policy rules.
+    let subject_id = match subject_override {
+        Some(s) => Some(s),
+        None => state.identity.resolve(&crate::identity::IdentityInput {
+            source_ip: peer,
+            headers: in_headers.clone(),
+        }),
+    };
     let upstream_host = url_host(provider.upstream_base());
     let url = provider.upstream_url(&path);
     let tool_status = provider.tool_status();

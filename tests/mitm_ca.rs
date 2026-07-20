@@ -27,6 +27,52 @@ fn generates_persists_and_reloads_ca() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn half_present_ca_dir_errors_instead_of_regenerating() {
+    let dir = std::env::temp_dir().join(format!("aeryth-ca-half-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Generate a full CA first.
+    let original_pem = {
+        let ca = CaManager::load_or_generate(&dir).unwrap();
+        ca.ca_cert_pem().to_string()
+    };
+
+    // Remove just the key -> only ca-cert.pem remains.
+    std::fs::remove_file(dir.join("ca-key.pem")).unwrap();
+    // `.err().unwrap()` rather than `.unwrap_err()`: `CaManager` (the Ok side)
+    // doesn't implement `Debug` (it holds private key material), which
+    // `Result::unwrap_err` requires.
+    let err = CaManager::load_or_generate(&dir).err().unwrap();
+    assert!(
+        err.to_string().contains("ca-key.pem"),
+        "error should name the missing file, got: {err}"
+    );
+    // The surviving cert file must be untouched, not silently regenerated.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("ca-cert.pem")).unwrap(),
+        original_pem
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Now the reverse: only ca-key.pem present.
+    let dir2 = std::env::temp_dir().join(format!("aeryth-ca-half2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir2);
+    {
+        let ca = CaManager::load_or_generate(&dir2).unwrap();
+        let _ = ca.ca_cert_pem();
+    }
+    std::fs::remove_file(dir2.join("ca-cert.pem")).unwrap();
+    let err = CaManager::load_or_generate(&dir2).err().unwrap();
+    assert!(
+        err.to_string().contains("ca-cert.pem"),
+        "error should name the missing file, got: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
 fn pem_to_der(pem: &str) -> Vec<u8> {
     let (_, doc) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
     doc.contents

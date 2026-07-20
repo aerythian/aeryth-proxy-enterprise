@@ -36,8 +36,16 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
 
     // Classify, resolve identity, decide policy, and audit (shadow
     // observation and/or a block record) — metadata only, fire-and-forget,
-    // never blocks the tunnel.
-    let action = observe_and_decide(&state, &host, port, peer, &req);
+    // never blocks the tunnel. `subject_id` is the subject resolved from the
+    // CONNECT-layer request (where a Kerberos `Proxy-Authorization:
+    // Negotiate` principal lives) — carried into the MITM branch below so it
+    // pins the subject for every request served inside this tunnel, instead
+    // of being discarded and re-resolved (potentially from a client-supplied
+    // header) per inner request.
+    // `subject_id` is only consumed by the MITM branch below (behind
+    // `#[cfg(feature = "mitm")]`); allow it unused in a default (mitm-off) build.
+    #[cfg_attr(not(feature = "mitm"), allow(unused_variables))]
+    let (action, subject_id) = observe_and_decide(&state, &host, port, peer, &req);
     if action == crate::policy::Action::Block {
         tracing::info!(host = %host, port, "policy block — CONNECT refused");
         return (StatusCode::FORBIDDEN, "blocked by policy").into_response();
@@ -56,12 +64,19 @@ pub async fn handle_connect(state: Arc<AppState>, peer: Option<IpAddr>, req: Req
         };
         let st = state.clone();
         let h = host.clone();
+        let subject_override = subject_id;
         tokio::spawn(async move {
             let _permit = permit;
             match hyper::upgrade::on(req).await {
                 Ok(up) => {
-                    if let Err(e) =
-                        crate::mitm::session::serve(st, &h, peer, TokioIo::new(up)).await
+                    if let Err(e) = crate::mitm::session::serve(
+                        st,
+                        &h,
+                        peer,
+                        subject_override,
+                        TokioIo::new(up),
+                    )
+                    .await
                     {
                         tracing::warn!(host = %h, error = %e, "MITM session closed with error");
                     }
@@ -129,13 +144,19 @@ fn connect_200() -> Response {
 /// `Unknown`, never fabricated as `Approved`/`Shadow`). When shadow is off, a
 /// `block` is still audited (minimal event) so it is never silent; `warn`/
 /// `allow` with shadow off are not recorded (unchanged from before policy).
+///
+/// Returns the resolved subject alongside the policy action — this is the
+/// CONNECT-layer identity (where a Kerberos `Proxy-Authorization: Negotiate`
+/// principal lives) and callers on the MITM path must carry it forward
+/// (`mitm::session::serve`'s `subject_override`) rather than letting it be
+/// re-resolved from the decrypted inner request's headers.
 fn observe_and_decide(
     state: &AppState,
     host: &str,
     port: u16,
     peer: Option<IpAddr>,
     req: &Request,
-) -> crate::policy::Action {
+) -> (crate::policy::Action, Option<String>) {
     let status = if state.shadow.enabled() {
         state.shadow.classify(host)
     } else {
@@ -160,9 +181,9 @@ fn observe_and_decide(
         emit_event(state, host, status, action, app_source, subject_id.clone());
         tracing::info!(host = %host, port, status = ?status, "shadow");
     } else if action == crate::policy::Action::Block {
-        emit_event(state, host, status, action, None, subject_id);
+        emit_event(state, host, status, action, None, subject_id.clone());
     }
-    action
+    (action, subject_id)
 }
 
 /// Builds and sends a metadata-only `UsageEvent` for a CONNECT observation

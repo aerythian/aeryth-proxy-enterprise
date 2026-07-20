@@ -44,18 +44,26 @@ impl CaManager {
     /// and persists a fresh CA on first run. The private key is written
     /// with owner-only permissions on Unix (0600) and is never logged.
     ///
+    /// If only ONE of the two files is present, this refuses to touch the
+    /// directory rather than silently overwriting whatever partial state is
+    /// there — a fleet-distributed CA (trusted by every client via GPO/MDM)
+    /// must never be clobbered just because e.g. the cert failed to sync.
+    ///
     /// # Errors
     ///
     /// Returns an error if the directory can't be created, the persisted
-    /// files can't be read or written, or certificate generation fails.
-    /// Callers should treat this as a startup error: if `mitm` is enabled
-    /// but the CA can't be loaded or generated, the proxy must not start
-    /// half-configured.
+    /// files can't be read or written, certificate generation fails, or
+    /// exactly one of `ca-cert.pem`/`ca-key.pem` exists (half-present CA
+    /// directory — refused, not regenerated). Callers should treat this as a
+    /// startup error: if `mitm` is enabled but the CA can't be loaded or
+    /// generated, the proxy must not start half-configured.
     pub fn load_or_generate(dir: &Path) -> anyhow::Result<Self> {
         let cert_path = dir.join("ca-cert.pem");
         let key_path = dir.join("ca-key.pem");
+        let cert_exists = cert_path.exists();
+        let key_exists = key_path.exists();
 
-        let (ca_cert_pem, ca_cert, ca_key) = if cert_path.exists() && key_path.exists() {
+        let (ca_cert_pem, ca_cert, ca_key) = if cert_exists && key_exists {
             let ca_cert_pem = std::fs::read_to_string(&cert_path)?;
             let ca_key = KeyPair::from_pem(&std::fs::read_to_string(&key_path)?)?;
             // Reconstruct a `Certificate` usable as a signing issuer: same
@@ -67,6 +75,16 @@ impl CaManager {
             // `ca_cert_pem` (the original persisted PEM) is servable.
             let ca_cert = ca_params()?.self_signed(&ca_key)?;
             (ca_cert_pem, ca_cert, ca_key)
+        } else if cert_exists {
+            anyhow::bail!(
+                "CA directory {} has ca-cert.pem but is missing ca-key.pem — refusing to regenerate over a half-present CA",
+                dir.display()
+            );
+        } else if key_exists {
+            anyhow::bail!(
+                "CA directory {} has ca-key.pem but is missing ca-cert.pem — refusing to regenerate over a half-present CA",
+                dir.display()
+            );
         } else {
             let ca_key = KeyPair::generate()?;
             let ca_cert = ca_params()?.self_signed(&ca_key)?;
@@ -74,6 +92,10 @@ impl CaManager {
             std::fs::create_dir_all(dir)?;
             std::fs::write(&cert_path, &ca_cert_pem)?;
             write_private_key(&key_path, &ca_key.serialize_pem())?;
+            tracing::info!(
+                dir = %dir.display(),
+                "generated a NEW CA — the fleet must (re-)trust this CA's public cert"
+            );
             (ca_cert_pem, ca_cert, ca_key)
         };
 

@@ -62,6 +62,13 @@ pub struct AppState {
     pub mode: ModeController,
     pub registry: Registry,
     pub identity: crate::identity::chain::IdentityChain,
+    /// The configured trusted-identity header name (mirrors
+    /// `cfg.identity.trusted_header`, e.g. `"x-user-id"`). Used defensively
+    /// to strip that header from a MITM-decrypted inner request before it
+    /// reaches identity resolution, so a client can never assert a subject
+    /// on a path where a stronger one (e.g. Kerberos, at the CONNECT layer)
+    /// was already established. See `mitm::session::serve`.
+    pub trusted_header: String,
     pub shadow: crate::shadow::ShadowCatalog,
     pub connect_allowed_ports: Vec<u16>,
     /// Bounds the number of simultaneously-open CONNECT tunnels (anti-DoS).
@@ -123,6 +130,7 @@ impl AppState {
         let mode = ModeController::spawn(cfg, http.clone());
         let registry = Registry::from_config(cfg);
         let identity = crate::identity::chain::IdentityChain::from_config(cfg);
+        let trusted_header = cfg.identity.trusted_header.clone();
         let shadow = crate::shadow::ShadowCatalog::from_config(cfg);
         let policy = crate::policy::PolicyEngine::from_config(cfg);
         let content = if cfg.content.enabled {
@@ -142,6 +150,12 @@ impl AppState {
         } else {
             None
         };
+        #[cfg(not(feature = "mitm"))]
+        if cfg.mitm.enabled {
+            tracing::warn!(
+                "[mitm].enabled is true but binary built without the mitm feature; content/MITM disabled"
+            );
+        }
         Ok(std::sync::Arc::new(Self {
             http,
             catalog,
@@ -149,6 +163,7 @@ impl AppState {
             mode,
             registry,
             identity,
+            trusted_header,
             shadow,
             connect_allowed_ports: cfg.connect_allowed_ports.clone(),
             tunnel_permits: std::sync::Arc::new(tokio::sync::Semaphore::new(

@@ -41,6 +41,13 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// serves the decrypted HTTP/1 connection through the relay handler until the
 /// client closes. Errors close only this session (fail-open elsewhere).
 ///
+/// `subject_override` is the subject resolved from the CONNECT-layer request
+/// (e.g. a Kerberos `Proxy-Authorization: Negotiate` principal, where that
+/// header lives) — it is threaded into every request served over this
+/// terminated session so the CONNECT-layer identity, not whatever the inner
+/// decrypted request's headers happen to claim, is what gets measured and
+/// policy-checked.
+///
 /// # Errors
 /// Returns an error if leaf minting, the TLS handshake (including timing out
 /// after [`HANDSHAKE_TIMEOUT`]), or the HTTP connection fails.
@@ -48,6 +55,7 @@ pub async fn serve<I>(
     state: Arc<AppState>,
     host: &str,
     peer: Option<IpAddr>,
+    subject_override: Option<String>,
     upgraded: I,
 ) -> anyhow::Result<()>
 where
@@ -63,8 +71,13 @@ where
         .await
         .map_err(|_| anyhow::anyhow!("mitm TLS handshake timed out"))??;
 
+    // Parsed once, outside the per-request closure below.
+    let trusted_header = axum::http::HeaderName::from_bytes(state.trusted_header.as_bytes()).ok();
+
     let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
         let st = state.clone();
+        let subject_override = subject_override.clone();
+        let trusted_header = trusted_header.clone();
         async move {
             // The decrypted request is ordinary HTTP with Host = the approved
             // API. Run it through the SAME relay logic the base-URL traffic
@@ -74,9 +87,17 @@ where
             // CONNECT dispatch and create a self-referential future type).
             // Content capture (Phase C) runs inside `respond` via the shared,
             // gated hook ([content].enabled ∧ mode=full ∧ approved provider).
-            let axum_req: axum::extract::Request = req.map(axum::body::Body::new);
+            let mut axum_req: axum::extract::Request = req.map(axum::body::Body::new);
+            // Defense in depth: a client can never assert a subject via the
+            // trusted identity header on this path — strip it from the inner
+            // decrypted request regardless of whether `subject_override` is
+            // set, so a gap in CONNECT-layer identity resolution can't turn
+            // into a client-controlled `x-user-id` being trusted.
+            if let Some(h) = &trusted_header {
+                axum_req.headers_mut().remove(h);
+            }
             Ok::<_, std::convert::Infallible>(
-                crate::server::handler::respond(st, peer, axum_req).await,
+                crate::server::handler::respond(st, peer, axum_req, subject_override).await,
             )
         }
     });

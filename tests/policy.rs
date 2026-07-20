@@ -22,6 +22,7 @@ use tower::ServiceExt;
 fn base_cfg() -> Config {
     Config {
         port: 0,
+        bind: "127.0.0.1".into(),
         anthropic_upstream: "https://api.anthropic.com".into(),
         ingest: None,
         mode_poll_secs: 3,

@@ -66,10 +66,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 pub async fn run(cfg: crate::Config) -> anyhow::Result<()> {
     crate::telemetry::init();
     let port = cfg.port;
+    let bind = cfg.bind.clone();
     let state = AppState::from_config(&cfg)?;
     let app = build_router(state);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tracing::info!(port, "aeryth listening");
+    let listener = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
+    tracing::info!(bind = %bind, port, "aeryth listening");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

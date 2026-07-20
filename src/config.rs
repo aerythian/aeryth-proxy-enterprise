@@ -3,6 +3,12 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub port: u16,
+    /// Interface to bind the listener to. Default `"127.0.0.1"` (safe,
+    /// loopback-only); a fleet deployment that needs to accept connections
+    /// from other hosts (e.g. the forward-proxy/MITM/Kerberos feature set)
+    /// must set this explicitly (`bind = "0.0.0.0"` or a specific interface
+    /// address), via the top-level `bind` config file key or `AERYTH_BIND`.
+    pub bind: String,
     pub anthropic_upstream: String,
     pub ingest: Option<IngestConfig>,
     pub mode_poll_secs: u64,
@@ -137,6 +143,13 @@ impl Default for ShadowConfig {
     }
 }
 
+/// Safe-by-default bind address: loopback only. Fleet deployments that need
+/// to accept connections from other hosts must opt in explicitly (see
+/// `Config::bind`).
+fn default_bind() -> String {
+    "127.0.0.1".to_string()
+}
+
 fn default_connect_ports() -> Vec<u16> {
     vec![443]
 }
@@ -224,6 +237,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: 8080,
+            bind: default_bind(),
             anthropic_upstream: "https://api.anthropic.com".to_string(),
             ingest: None,
             mode_poll_secs: 3,
@@ -275,6 +289,7 @@ fn env_map() -> HashMap<String, String> {
 #[derive(serde::Deserialize, Default)]
 struct FileConfig {
     port: Option<u16>,
+    bind: Option<String>,
     upstream: Option<String>,
     ingest_url: Option<String>,
     ingest_account: Option<String>,
@@ -379,6 +394,9 @@ impl Config {
             if let Some(v) = f.port {
                 cfg.port = v;
             }
+            if let Some(v) = f.bind {
+                cfg.bind = v;
+            }
             if let Some(v) = f.upstream {
                 cfg.anthropic_upstream = v;
             }
@@ -438,6 +456,9 @@ impl Config {
         }
         if let Some(v) = env.get("PROXY_PORT").or_else(|| env.get("AERYTH_PORT")) {
             cfg.port = v.parse()?;
+        }
+        if let Some(v) = env.get("AERYTH_BIND") {
+            v.clone_into(&mut cfg.bind);
         }
         if let Some(v) = env.get("AERYTH_UPSTREAM") {
             v.clone_into(&mut cfg.anthropic_upstream);
@@ -571,6 +592,25 @@ mod tests {
     #[test]
     fn tls_safe_rejects_parse_failure() {
         assert!(!is_tls_safe("not a url"));
+    }
+
+    #[test]
+    fn bind_defaults_to_loopback_and_can_be_overridden() {
+        let cfg = Config::default();
+        assert_eq!(cfg.bind, "127.0.0.1");
+
+        // file override
+        let toml = "port = 8080\nbind = \"0.0.0.0\"\n";
+        let file: FileConfig = toml::from_str(toml).unwrap();
+        let cfg = Config::from_sources(Some(file), &std::collections::HashMap::new()).unwrap();
+        assert_eq!(cfg.bind, "0.0.0.0");
+
+        // env override
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("AERYTH_BIND", "10.0.0.5");
+        let cfg = Config::from_sources(None, &env_map()).unwrap();
+        std::env::remove_var("AERYTH_BIND");
+        assert_eq!(cfg.bind, "10.0.0.5");
     }
 
     #[test]
